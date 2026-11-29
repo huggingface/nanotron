@@ -7,6 +7,7 @@ from nanotron import distributed as dist
 from nanotron.distributed import get_global_rank
 from nanotron.parallel import ParallelContext
 from nanotron.parallel.tensor_parallel.enum import TensorParallelLinearMode
+from nanotron.parallel.tensor_parallel.functional import sharded_cross_entropy
 from nanotron.parallel.tensor_parallel.nn import (
     TensorParallelColumnLinear,
     TensorParallelEmbedding,
@@ -397,6 +398,59 @@ def _test_tensor_parallel_embedding(parallel_context: ParallelContext, tp_mode: 
         ],
         atol=0,
         rtol=0,
+    )
+
+    parallel_context.destroy()
+
+
+@pytest.mark.parametrize("tp,dp,pp", [pytest.param(i, 1, 1) for i in range(1, min(4, available_gpus()) + 1)])
+@rerun_if_address_is_in_use()
+def test_sharded_cross_entropy_with_z_loss(tp: int, dp: int, pp: int):
+    init_distributed(tp=tp, dp=dp, pp=pp)(_test_sharded_cross_entropy_with_z_loss)()
+
+
+def _test_sharded_cross_entropy_with_z_loss(parallel_context: ParallelContext):
+    z_loss_coef = 0.01
+    vocab_size_per_rank = 4
+    tp_rank = dist.get_rank(parallel_context.tp_pg)
+    vocab_size = parallel_context.tp_pg.size() * vocab_size_per_rank
+    batch_size, seq_len = 2, 3
+
+    # Logits with a large maximum: the z-loss must use log(Z) of the original logits, not of the logits shifted by
+    # their maximum. Keep log(Z) inside the z-loss clamp range so the clamp doesn't affect the comparison.
+    torch.manual_seed(42)
+    logits = (torch.randn(batch_size, seq_len, vocab_size, device="cuda") + 8.0).float()
+    target = torch.randint(low=0, high=vocab_size, size=(batch_size, seq_len), device="cuda")
+    dist.broadcast(logits, src=get_global_rank(parallel_context.tp_pg, 0), group=parallel_context.tp_pg)
+    dist.broadcast(target, src=get_global_rank(parallel_context.tp_pg, 0), group=parallel_context.tp_pg)
+
+    # Sharded
+    sharded_logits = (
+        logits[..., tp_rank * vocab_size_per_rank : (tp_rank + 1) * vocab_size_per_rank].clone().requires_grad_(True)
+    )
+    loss, z_loss = sharded_cross_entropy(
+        sharded_logits, target, group=parallel_context.tp_pg, dtype=torch.float, z_loss_coef=z_loss_coef
+    )
+    loss.sum().backward()
+
+    # Reference
+    reference_logits = logits.clone().requires_grad_(True)
+    log_z = torch.logsumexp(reference_logits, dim=-1)
+    assert torch.all(log_z.abs() < 20.0)
+    reference_z_loss = z_loss_coef * log_z.square()
+    reference_loss = (
+        torch_nn.functional.cross_entropy(
+            reference_logits.view(-1, vocab_size), target.view(-1), reduction="none"
+        ).view_as(target)
+        + reference_z_loss
+    )
+    reference_loss.sum().backward()
+
+    torch.testing.assert_close(z_loss, reference_z_loss.detach())
+    torch.testing.assert_close(loss, reference_loss.detach())
+    torch.testing.assert_close(
+        sharded_logits.grad,
+        reference_logits.grad[..., tp_rank * vocab_size_per_rank : (tp_rank + 1) * vocab_size_per_rank],
     )
 
     parallel_context.destroy()
