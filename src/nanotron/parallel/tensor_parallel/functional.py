@@ -158,8 +158,9 @@ class _ShardedCrossEntropyWithZLoss(torch.autograd.Function):
         # Loss = log(sum(exp(logits))) - predicted-logit.
         loss = torch.log(sum_exp_logits) - predicted_logits
 
-        # Store the log(Z) for backward pass
-        log_z = torch.log(sum_exp_logits)
+        # log(Z) of the original logits. The logits were shifted by `logits_max` above, so add it back:
+        # log(sum(exp(logits))) = log(sum(exp(logits - logits_max))) + logits_max.
+        log_z = torch.log(sum_exp_logits) + logits_max
 
         # Apply z-loss regularization if coefficient is non-zero
         if z_loss_coef > 0.0:
