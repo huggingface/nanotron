@@ -18,9 +18,16 @@ logger = logging.get_logger(__name__)
 try:
     import grouped_gemm.ops as ops
 except ImportError:
-    raise RuntimeError(
-        "Grouped GEMM is not available. Please run `pip install --no-build-isolation git+https://github.com/fanshiqing/grouped_gemm@main` (takes less than 5 minutes)"
-    )
+    # Only the MoE layers below use grouped_gemm. This module is also imported for dense models
+    # (by nanotron.scaling.parametrization), so the error is raised when an MoE layer is built.
+    ops = None
+
+
+def _check_grouped_gemm_available():
+    if ops is None:
+        raise RuntimeError(
+            "Grouped GEMM is not available. Please run `pip install --no-build-isolation git+https://github.com/fanshiqing/grouped_gemm@main` (takes less than 5 minutes)"
+        )
 
 
 class Router(nn.Module):
@@ -66,6 +73,7 @@ class Router(nn.Module):
 class GroupedMLP(nn.Module):
     def __init__(self, config: Qwen2Config, parallel_config: Optional[ParallelismArgs]):
         super().__init__()
+        _check_grouped_gemm_available()
 
         num_local_experts = config.moe_config.num_experts // parallel_config.expert_parallel_size
         self.merged_gate_up_proj = nn.Parameter(
@@ -110,6 +118,7 @@ class Qwen2MoELayer(nn.Module):
         layer_idx: int = 0,
     ) -> None:
         super().__init__()
+        _check_grouped_gemm_available()
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size
 

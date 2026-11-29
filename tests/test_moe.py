@@ -1,8 +1,29 @@
+import importlib.util
+import sys
+
+import pytest
 import torch
 from helpers.qwen_helper import TINY_MOE_QWEN_CONFIG
 from nanotron.config.parallelism_config import ParallelismArgs
 from nanotron.models.base import init_on_device_and_dtype
+from nanotron.nn import moe
 from nanotron.nn.moe import GroupedMLP
+
+
+def test_moe_module_imports_without_grouped_gemm(monkeypatch):
+    # Execute a separate copy of nanotron.nn.moe with grouped_gemm hidden, so the module used by the other tests is untouched
+    monkeypatch.setitem(sys.modules, "grouped_gemm", None)
+    monkeypatch.setitem(sys.modules, "grouped_gemm.ops", None)
+    spec = importlib.util.spec_from_file_location("moe_without_grouped_gemm", moe.__file__)
+    moe_without_grouped_gemm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(moe_without_grouped_gemm)
+
+    assert moe_without_grouped_gemm.ops is None
+    # The error is raised when an MoE layer is built
+    with pytest.raises(RuntimeError, match="Grouped GEMM is not available"):
+        moe_without_grouped_gemm.GroupedMLP(
+            config=TINY_MOE_QWEN_CONFIG, parallel_config=ParallelismArgs(dp=1, pp=1, tp=1, expert_parallel_size=1)
+        )
 
 
 def test_grouped_mlp():
