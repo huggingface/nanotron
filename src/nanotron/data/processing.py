@@ -53,10 +53,9 @@ def clm_process(
         if total_length >= sequence_length + 1:
             total_length = ((total_length - 1) // sequence_length) * sequence_length + 1
         # Split by chunks of sequence_length.
+        # The last chunk starts at total_length - (sequence_length + 1), so the range has to include it.
         result = {
-            k: [
-                t[i : i + sequence_length + 1] for i in range(0, total_length - (sequence_length + 1), sequence_length)
-            ]
+            k: [t[i : i + sequence_length + 1] for i in range(0, total_length - sequence_length, sequence_length)]
             for k, t in concatenated_examples.items()
         }
         return result
