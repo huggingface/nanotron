@@ -3,7 +3,6 @@ from abc import ABCMeta, abstractmethod
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, Optional, Tuple
 
-import numpy as np
 import torch
 from torch import nn
 
@@ -184,6 +183,73 @@ class DTypeInvariantTensor(torch.Tensor):
         raise RuntimeError("Cannot convert the type of an DTypeInvariantTensor to bfloat16")
 
 
+def _fits_cap(block_costs: List[float], num_stages: int, cap: float) -> bool:
+    """Whether the blocks split into ``num_stages`` contiguous stages that each cost at most ``cap`` and each hold a
+    block that has a cost. Fills from the last block back, starting a new stage when the current one would exceed
+    ``cap`` or when the earlier stages would run out of blocks that have a cost."""
+    costed_left = sum(cost > 0 for cost in block_costs)
+    if costed_left < num_stages:
+        return False
+    stage, load, stage_has_cost = num_stages - 1, 0, False
+    for cost in reversed(block_costs):
+        if cost > cap:
+            return False
+        if stage_has_cost and (load + cost > cap or (cost > 0 and costed_left - 1 < stage)):
+            stage, load, stage_has_cost = stage - 1, 0, False
+        load += cost
+        stage_has_cost = stage_has_cost or cost > 0
+        costed_left -= cost > 0
+    return stage == 0
+
+
+def assign_pipeline_stages(block_costs: List[float], pp_size: int) -> List[int]:
+    """The pipeline stage of each block, in model order. The stages are contiguous, each holds a block that has a cost,
+    and the busiest one carries the smallest cost such a split allows. Within that, going from the last stage back,
+    each stage takes the share of the remaining cost closest to an even split, the later stage taking more on a tie,
+    so stage 0, which also holds the input embedding and, under 1F1B, the most microbatches in flight, stays light."""
+    if pp_size == 1:
+        return [0] * len(block_costs)
+    num_costed = sum(cost > 0 for cost in block_costs)
+    if num_costed < pp_size:
+        raise ValueError(
+            f"Cannot split the model across {pp_size} pipeline stages: only {num_costed} of its pipeline blocks have "
+            f"a compute cost, and every stage needs at least one. Use a pipeline parallel size of at most {num_costed}."
+        )
+
+    prefix = [0]
+    for cost in block_costs:
+        prefix.append(prefix[-1] + cost)
+    # The busiest stage's cost is the sum of a contiguous run of blocks: find the smallest such sum that fits.
+    caps = sorted({prefix[j] - prefix[i] for i in range(len(prefix)) for j in range(i + 1, len(prefix))})
+    lo, hi = 0, len(caps) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _fits_cap(block_costs, pp_size, caps[mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    cap = caps[lo]
+
+    stages = [0] * len(block_costs)
+    end = len(block_costs)  # blocks [0, end) are not assigned yet
+    for stage in range(pp_size - 1, 0, -1):
+        target = prefix[end] / (stage + 1)
+        best_key, best_start = None, None
+        for start in range(end - 1, 0, -1):  # this stage takes blocks [start, end)
+            load = prefix[end] - prefix[start]
+            if load > cap:
+                break
+            if load == 0 or not _fits_cap(block_costs[:start], stage, cap):
+                continue
+            # Closest to an even share, then the heavier load, then zero-cost blocks joining the block after them.
+            key = (abs(load - target), -load, start)
+            if best_key is None or key < best_key:
+                best_key, best_start = key, start
+        stages[best_start:end] = [stage] * (end - best_start)
+        end = best_start
+    return stages
+
+
 def build_model(
     model_builder: Callable[[], NanotronModel],
     parallel_context: ParallelContext,
@@ -214,25 +280,14 @@ def build_model(
 
         # Balance compute across PP blocks
         block_compute_costs = model.get_block_compute_costs()
-        block_cumulative_costs = np.cumsum(
-            [
-                block_compute_costs[module.module_builder] if module.module_builder in block_compute_costs else 0
-                for module in pipeline_blocks
-            ]
+        block_stages = assign_pipeline_stages(
+            [block_compute_costs.get(module.module_builder, 0) for module in pipeline_blocks], pp_size
         )
-
-        thresholds = [block_cumulative_costs[-1] * ((rank + 1) / pp_size) for rank in range(pp_size)]
-        assert thresholds[-1] >= block_cumulative_costs[-1]
-        target_pp_rank_idx = 0
-        for block, cumulative_cost in zip(pipeline_blocks, block_cumulative_costs):
-            assert target_pp_rank_idx < pp_size
-            block.build_and_set_rank(target_pp_ranks[target_pp_rank_idx])
-
-            if cumulative_cost > thresholds[target_pp_rank_idx]:
-                target_pp_rank_idx += 1
+        for block, stage in zip(pipeline_blocks, block_stages):
+            block.build_and_set_rank(target_pp_ranks[stage])
 
         model.input_pp_rank = target_pp_ranks[0]
-        model.output_pp_rank = target_pp_ranks[target_pp_rank_idx]
+        model.output_pp_rank = target_pp_ranks[block_stages[-1]]
 
     if pp_size > 1:
         model.log_modules(level=logging.INFO, group=parallel_context.world_pg, rank=0)
