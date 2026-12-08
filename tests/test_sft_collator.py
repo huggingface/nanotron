@@ -14,6 +14,7 @@ class _Context:
 
 class _Tokenizer:
     eos_token = "<eos>"
+    eos_token_id = 3
     pad_token_id = 0
     padding_side = "left"
 
@@ -58,7 +59,13 @@ def _rows(processed):
     return rows
 
 
-def test_sft_left_padding_keeps_loss_on_the_completion():
+def _cu_seqlens(position_ids):
+    flat = torch.as_tensor(position_ids).reshape(-1)
+    starts = torch.where(flat == 0)[0]
+    return torch.cat([starts, torch.tensor([flat.numel()])]).to(torch.int32)
+
+
+def test_sft_right_padding_keeps_loss_on_the_completion():
     if not dist.is_initialized():
         dist.init_process_group("gloo", rank=0, world_size=1, init_method="tcp://127.0.0.1:29631")
     tokenizer = _Tokenizer()
@@ -75,12 +82,19 @@ def test_sft_left_padding_keeps_loss_on_the_completion():
     pad_positions = positions[attention == 0]
     assert torch.equal(pad_positions, torch.full(pad_positions.shape, -1))
     assert labels[attention == 0].sum() == 0
+    # Pads sit on the right, so each row's first position is 0.
+    assert int(positions[0, 0]) == 0
+    assert int(positions[1, 0]) == 0
     # "hi"/"yo" is 2 prompt tokens plus 2 completion tokens plus one eos token.
     assert int((positions[0] == -1).sum()) == 12
+    assert torch.equal(positions[0, -12:], torch.full((12,), -1))
     assert int(labels[0].sum()) == 3
     # "hey"/"there" is 3 prompt tokens plus 5 completion tokens plus one eos token.
     assert int((positions[1] == -1).sum()) == 8
+    assert torch.equal(positions[1, -8:], torch.full((8,), -1))
     assert int(labels[1].sum()) == 6
+    assert torch.equal(_cu_seqlens(positions), torch.tensor([0, 17, 34], dtype=torch.int32))
+    assert tokenizer.padding_side == "left"
 
     context = _Context(dist.group.WORLD)
     collator = DataCollatorForCLM(
@@ -97,4 +111,25 @@ def test_sft_left_padding_keeps_loss_on_the_completion():
     )
     positioned_batch = positioned(_rows(processed))
     assert positioned_batch["position_ids"].shape[-1] == sequence_length
+    assert int(positioned_batch["position_ids"][0, 0]) == 0
+    assert torch.equal(_cu_seqlens(positioned_batch["position_ids"]), torch.tensor([0, 16, 32], dtype=torch.int32))
     assert not positioned_batch["label_mask"].all()
+
+
+class _NoPadTokenizer(_Tokenizer):
+    pad_token = None
+    pad_token_id = None
+
+    def __call__(self, texts, padding=False, truncation=False, max_length=None, return_tensors=None):
+        if padding == "max_length" and self.pad_token_id is None:
+            raise ValueError("Asking to pad but the tokenizer does not have a padding token")
+        return super().__call__(texts, padding, truncation, max_length, return_tensors)
+
+
+def test_sft_uses_eos_when_the_tokenizer_has_no_pad_token():
+    tokenizer = _NoPadTokenizer()
+    processed = process_sft({"prompt": ["hi"], "completion": ["yo"]}, tokenizer, 16)
+    assert tokenizer.pad_token_id == 3
+    pads = processed["attention_mask"][0] == 0
+    assert torch.equal(processed["input_ids"][0, pads], torch.full((int(pads.sum()),), 3))
+    assert int(processed["position_ids"][0, 0]) == 0
