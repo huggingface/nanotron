@@ -7,12 +7,70 @@ from nanotron import distributed as dist
 from nanotron.distributed import get_global_rank
 from nanotron.parallel import ParallelContext
 from nanotron.parallel.tensor_parallel.enum import TensorParallelLinearMode
+from nanotron.parallel.tensor_parallel.functional import sharded_cross_entropy
 from nanotron.parallel.tensor_parallel.nn import (
     TensorParallelColumnLinear,
     TensorParallelEmbedding,
     TensorParallelRowLinear,
 )
 from torch import nn as torch_nn
+
+
+@pytest.mark.parametrize("tp", range(1, min(2, available_gpus()) + 1))
+@pytest.mark.parametrize("z_loss_coef", [0.0, 1e-5, 0.1])
+@rerun_if_address_is_in_use()
+def test_cross_entropy_z_loss_gradients(tp: int, z_loss_coef: float):
+    init_distributed(tp=tp, dp=1, pp=1)(_test_cross_entropy_z_loss_gradients)(z_loss_coef=z_loss_coef)
+
+
+def _test_cross_entropy_z_loss_gradients(parallel_context: ParallelContext, z_loss_coef: float):
+    torch.manual_seed(42)
+    logits = torch.randn(3, 5, 32, device="cuda")
+    # Center rows to isolate backward allocation changes from the log(Z) shift tracked in #446.
+    logits = (logits - logits.amax(dim=-1, keepdim=True)).requires_grad_()
+    target = torch.randint(0, 32, (3, 5), device="cuda")
+    upstream = torch.randn_like(target, dtype=torch.float32)
+    rank = dist.get_rank(parallel_context.tp_pg)
+    shard = logits.detach().chunk(parallel_context.tp_pg.size(), dim=-1)[rank].contiguous().requires_grad_()
+    original = shard.detach().clone()
+
+    actual = sharded_cross_entropy(shard, target, parallel_context.tp_pg, z_loss_coef=z_loss_coef)
+    if z_loss_coef:
+        actual, z_loss = actual
+    reference = torch.nn.functional.cross_entropy(logits.flatten(0, 1), target.flatten(), reduction="none").view_as(
+        target
+    )
+    if z_loss_coef:
+        reference_z_loss = z_loss_coef * logits.logsumexp(dim=-1).square()
+        reference = reference + reference_z_loss
+        torch.testing.assert_close(z_loss, reference_z_loss)
+    torch.testing.assert_close(actual, reference)
+    actual.backward(upstream)
+    reference.backward(upstream)
+    torch.testing.assert_close(shard.grad, logits.grad.chunk(parallel_context.tp_pg.size(), dim=-1)[rank])
+    torch.testing.assert_close(shard, original, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(available_gpus() == 0, reason="CUDA is required to measure loss memory")
+@rerun_if_address_is_in_use()
+def test_cross_entropy_z_loss_backward_memory():
+    init_distributed(tp=1, dp=1, pp=1)(_test_cross_entropy_z_loss_backward_memory)()
+
+
+def _test_cross_entropy_z_loss_backward_memory(parallel_context: ParallelContext):
+    logits = torch.randn(512, 32768, device="cuda", requires_grad=True)
+    target = torch.zeros(512, device="cuda", dtype=torch.long)
+    loss, _ = sharded_cross_entropy(logits, target, parallel_context.tp_pg, z_loss_coef=1e-5)
+    upstream = torch.ones_like(loss)
+    torch.cuda.synchronize()
+    start = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    loss.backward(upstream)
+    torch.cuda.synchronize()
+    extra = torch.cuda.max_memory_allocated() - start
+    # One logits-sized gradient buffer, with room for row statistics and allocator rounding.
+    assert extra < 1.5 * logits.numel() * logits.element_size(), extra
+    assert torch.isfinite(logits.grad).all()
 
 
 @pytest.mark.parametrize("tp,dp,pp", [pytest.param(i, 1, 1) for i in range(1, min(4, available_gpus()) + 1)])
