@@ -17,8 +17,15 @@ class _Tokenizer:
     pad_token_id = 0
     padding_side = "left"
 
+    def _encode(self, text):
+        # The eos marker is one token, the same way a real tokenizer treats eos_token.
+        if text.endswith(self.eos_token):
+            body = text[: -len(self.eos_token)]
+            return [(ord(char) % 40) + 2 for char in body] + [3]
+        return [(ord(char) % 40) + 2 for char in text]
+
     def __call__(self, texts, padding=False, truncation=False, max_length=None, return_tensors=None):
-        sequences = [[(ord(char) % 40) + 2 for char in text] for text in texts]
+        sequences = [self._encode(text) for text in texts]
         if return_tensors is None:
             return {"input_ids": sequences}
         if truncation and max_length is not None:
@@ -68,9 +75,12 @@ def test_sft_left_padding_keeps_loss_on_the_completion():
     pad_positions = positions[attention == 0]
     assert torch.equal(pad_positions, torch.full(pad_positions.shape, -1))
     assert labels[attention == 0].sum() == 0
-    # "hi" is 2 tokens; the completion plus eos is the rest of the real tokens.
-    assert int(labels[0].sum()) == int(attention[0].sum()) - 2
-    assert int(positions[0, attention[0]].max()) == int(attention[0].sum()) - 1
+    # "hi"/"yo" is 2 prompt tokens plus 2 completion tokens plus one eos token.
+    assert int((positions[0] == -1).sum()) == 12
+    assert int(labels[0].sum()) == 3
+    # "hey"/"there" is 3 prompt tokens plus 5 completion tokens plus one eos token.
+    assert int((positions[1] == -1).sum()) == 8
+    assert int(labels[1].sum()) == 6
 
     context = _Context(dist.group.WORLD)
     collator = DataCollatorForCLM(
@@ -78,7 +88,8 @@ def test_sft_left_padding_keeps_loss_on_the_completion():
     )
     batch = collator(_rows(processed))
     assert batch["input_ids"].shape[-1] == sequence_length
-    assert not batch["label_mask"].all()
+    assert int(batch["label_mask"][0].sum()) == 3
+    assert int(batch["label_mask"][1].sum()) == 6
     assert batch["input_mask"].shape == batch["label_mask"].shape
 
     positioned = DataCollatorForCLMWithPositionIds(
