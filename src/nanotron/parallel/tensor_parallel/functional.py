@@ -208,8 +208,7 @@ class _ShardedCrossEntropyWithZLoss(torch.autograd.Function):
 
             # Add the z-loss gradient contribution
             # We need to reshape z_loss_grad_scale to match grad_input's dimensions
-            z_loss_grad = softmax * z_loss_grad_scale.unsqueeze(-1)
-            grad_input = grad_input + z_loss_grad
+            grad_input.addcmul_(softmax, z_loss_grad_scale.unsqueeze(-1))
 
         # Finally elementwise multiplication with the output gradients.
         grad_input.mul_(grad_output.unsqueeze(dim=-1))
