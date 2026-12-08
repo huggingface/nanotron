@@ -1,6 +1,22 @@
 import torch
 
 
+def _use_eos_as_pad(tokenizer):
+    """gpt2, used by the example configs, has no pad token.
+
+    ``padding="max_length"`` raises if ``pad_token`` is missing. The eos id is
+    a valid pad id, and the label mask already excludes those positions.
+    """
+    if getattr(tokenizer, "pad_token_id", None) is not None:
+        return
+    eos_token = getattr(tokenizer, "eos_token", None)
+    if eos_token is None:
+        return
+    tokenizer.pad_token = eos_token
+    if getattr(tokenizer, "pad_token_id", None) is None:
+        tokenizer.pad_token_id = getattr(tokenizer, "eos_token_id", None)
+
+
 def process_sft(examples, tokenizer, trainer_sequence_length):
     """
     Process examples for supervised fine-tuning by:
@@ -36,8 +52,22 @@ def process_sft(examples, tokenizer, trainer_sequence_length):
     # Use trainer_sequence_length + 1 to match collator's expectation
     max_length = trainer_sequence_length + 1
 
-    # Tokenize combined text
-    tokenized = tokenizer(texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt")
+    # Pad on the right. Qwen2 builds cu_seqlens from positions equal to 0, so a
+    # left-padded row does not start a sequence at index 0 and those pad tokens
+    # never enter flash attention. The label mask would then multiply a hole.
+    _use_eos_as_pad(tokenizer)
+    previous_side = getattr(tokenizer, "padding_side", None)
+    if previous_side is not None:
+        tokenizer.padding_side = "right"
+    try:
+        # Tokenize combined text. Pad every row to sequence_length + 1 so the
+        # collator can stack a batch even when the longest row is shorter.
+        tokenized = tokenizer(
+            texts, padding="max_length", truncation=True, max_length=max_length, return_tensors="pt"
+        )
+    finally:
+        if previous_side is not None:
+            tokenizer.padding_side = previous_side
 
     # Get filtered prompt tokens for length calculation
     filtered_prompt_tokens = tokenizer(examples["prompt"], padding=False, truncation=False, return_tensors=None)
@@ -54,19 +84,17 @@ def process_sft(examples, tokenizer, trainer_sequence_length):
 
     # For each sequence in the batch
     for i in range(batch_size):
-        # Get the actual prompt length, but ensure we don't exceed sequence length
-        prompt_length = min(len(filtered_prompt_tokens["input_ids"][i]), seq_length)
+        # Real tokens may sit at either end, depending on padding_side.
+        valid_idx = torch.where(attention_mask[i])[0]
+        valid_length = int(valid_idx.numel())
+        if valid_length == 0:
+            continue
+        position_ids[i, valid_idx] = torch.arange(valid_length)
 
-        # Set position ids for all tokens (prompt and completion) to sequential values
-        # But only where attention_mask is True (non-padding tokens)
-        valid_length = attention_mask[i].sum().item()
-        position_ids[i, :valid_length] = torch.arange(valid_length)
-
-        # Set label_mask to True only for completion tokens
-        # If prompt consumes the entire sequence, no tokens are used for loss
-        if prompt_length < seq_length:
-            # Set completion tokens label mask to True (rest remains False)
-            label_mask[i, prompt_length:valid_length] = True
+        prompt_length = min(len(filtered_prompt_tokens["input_ids"][i]), valid_length)
+        # If the prompt consumes every real token, no token contributes to the loss.
+        if prompt_length < valid_length:
+            label_mask[i, valid_idx[prompt_length:]] = True
 
     # Create label_ids (same as input_ids)
     tokenized["label_ids"] = tokenized["input_ids"].clone()
