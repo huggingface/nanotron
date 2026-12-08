@@ -36,8 +36,11 @@ def process_sft(examples, tokenizer, trainer_sequence_length):
     # Use trainer_sequence_length + 1 to match collator's expectation
     max_length = trainer_sequence_length + 1
 
-    # Tokenize combined text
-    tokenized = tokenizer(texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt")
+    # Tokenize combined text. Pad every row to sequence_length + 1 so the
+    # collator can stack a batch even when the longest row is shorter.
+    tokenized = tokenizer(
+        texts, padding="max_length", truncation=True, max_length=max_length, return_tensors="pt"
+    )
 
     # Get filtered prompt tokens for length calculation
     filtered_prompt_tokens = tokenizer(examples["prompt"], padding=False, truncation=False, return_tensors=None)
@@ -54,19 +57,17 @@ def process_sft(examples, tokenizer, trainer_sequence_length):
 
     # For each sequence in the batch
     for i in range(batch_size):
-        # Get the actual prompt length, but ensure we don't exceed sequence length
-        prompt_length = min(len(filtered_prompt_tokens["input_ids"][i]), seq_length)
+        # Real tokens may sit at either end, depending on padding_side.
+        valid_idx = torch.where(attention_mask[i])[0]
+        valid_length = int(valid_idx.numel())
+        if valid_length == 0:
+            continue
+        position_ids[i, valid_idx] = torch.arange(valid_length)
 
-        # Set position ids for all tokens (prompt and completion) to sequential values
-        # But only where attention_mask is True (non-padding tokens)
-        valid_length = attention_mask[i].sum().item()
-        position_ids[i, :valid_length] = torch.arange(valid_length)
-
-        # Set label_mask to True only for completion tokens
-        # If prompt consumes the entire sequence, no tokens are used for loss
-        if prompt_length < seq_length:
-            # Set completion tokens label mask to True (rest remains False)
-            label_mask[i, prompt_length:valid_length] = True
+        prompt_length = min(len(filtered_prompt_tokens["input_ids"][i]), valid_length)
+        # If the prompt consumes every real token, no token contributes to the loss.
+        if prompt_length < valid_length:
+            label_mask[i, valid_idx[prompt_length:]] = True
 
     # Create label_ids (same as input_ids)
     tokenized["label_ids"] = tokenized["input_ids"].clone()

@@ -65,7 +65,11 @@ class DataCollatorForCLM:
         # Process inputs: last token is the label
         if current_pp_rank == self.input_pp_rank:
             result["input_ids"] = input_ids[:, :-1]
-            result["input_mask"] = ones((batch_size, self.sequence_length), dtype=bool_dtype)
+            if "attention_mask" in examples[0]:
+                attention_mask = vstack([examples[i]["attention_mask"] for i in range(len(examples))])
+                result["input_mask"] = attention_mask[:, :-1].astype(bool_dtype)
+            else:
+                result["input_mask"] = ones((batch_size, self.sequence_length), dtype=bool_dtype)
 
             # Context Parallelism: Each CP rank gets a slice of the input_ids and input_mask
             cp_rank, cp_size = dist.get_rank(self.parallel_context.cp_pg), self.parallel_context.context_parallel_size
@@ -79,8 +83,12 @@ class DataCollatorForCLM:
         if current_pp_rank == self.output_pp_rank:
             result["label_ids"] = input_ids[:, 1:]
 
+            # SFT rows already say which tokens are completion tokens.
+            if "label_mask" in examples[0]:
+                label_mask = vstack([examples[i]["label_mask"] for i in range(len(examples))])
+                result["label_mask"] = label_mask[:, 1:].astype(bool_dtype)
             # Create label mask based on position_ids
-            if "positions" in examples[0]:
+            elif "positions" in examples[0]:
                 # Get position_ids for the labels (shifted right by 1 to align with label_ids)
                 position_ids = np.vstack([examples[i]["positions"] for i in range(len(examples))])
                 position_ids = position_ids[:, 1:]  # Shift right to align with labels
@@ -203,9 +211,10 @@ class DataCollatorForCLMWithPositionIds:
         if current_pp_rank == self.input_pp_rank:
             result["input_ids"] = input_ids[:, :-1]
 
-            if "positions" in examples[0] and self.use_doc_masking:
+            position_key = "positions" if "positions" in examples[0] else "position_ids"
+            if position_key in examples[0] and self.use_doc_masking:
                 # Use provided position_ids if available
-                position_ids = np.vstack([examples[i]["positions"] for i in range(len(examples))])
+                position_ids = np.vstack([examples[i][position_key] for i in range(len(examples))])
                 # Simply drop the last position ID for each example
                 result["positions"] = position_ids[:, :-1]
             else:
@@ -226,8 +235,12 @@ class DataCollatorForCLMWithPositionIds:
         if current_pp_rank == self.output_pp_rank:
             result["label_ids"] = input_ids[:, 1:]
 
+            # SFT rows already say which tokens are completion tokens.
+            if "label_mask" in examples[0]:
+                label_mask = np.vstack([examples[i]["label_mask"] for i in range(len(examples))])
+                result["label_mask"] = label_mask[:, 1:].astype(np.bool_)
             # Create label mask based on position_ids
-            if "positions" in examples[0] and self.use_doc_masking:
+            elif "positions" in examples[0] and self.use_doc_masking:
                 # Get position_ids for the labels (shifted right by 1 to align with label_ids)
                 position_ids = np.vstack([examples[i]["positions"] for i in range(len(examples))])
                 position_ids = position_ids[:, 1:]  # Shift right to align with labels
