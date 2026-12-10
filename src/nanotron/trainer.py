@@ -281,9 +281,10 @@ class DistributedTrainer:
 
         log_libraries_versions(logger=logger)
         log_rank("Config:", logger=logger, level=logging.INFO, rank=0, is_separator=True)
-        log_rank(
-            f"Parsing config: {os.path.abspath(config_or_config_file)}", logger=logger, level=logging.INFO, rank=0
-        )  # noqa
+        if isinstance(config_or_config_file, str):
+            log_rank(
+                f"Parsing config: {os.path.abspath(config_or_config_file)}", logger=logger, level=logging.INFO, rank=0
+            )
         log_rank(pformat(self.config), logger=logger, level=logging.INFO, rank=0)
         log_rank("Model Config:", logger=logger, level=logging.INFO, rank=0, is_separator=True)
         log_rank(pformat(self.model_config), logger=logger, level=logging.INFO, rank=0)
