@@ -1,3 +1,6 @@
+import json
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 import torch.distributed as dist
@@ -7,8 +10,19 @@ from helpers.utils import (
     init_distributed,
     rerun_if_address_is_in_use,
 )
-from nanotron.parallel import ParallelContext
 from torch.distributed import ProcessGroup
+
+from nanotron.distributed import new_group
+from nanotron.parallel import ParallelContext
+
+
+@pytest.mark.parametrize("ranks", [np.array([3, 1]), (np.int32(3), 1)])
+def test_new_group_ranks_are_json_serializable(ranks):
+    with patch.object(dist, "new_group") as torch_new_group:
+        new_group(ranks)
+
+    torch_ranks = torch_new_group.call_args.kwargs["ranks"]
+    assert json.loads(json.dumps(torch_ranks)) == [3, 1]
 
 
 def _test_init_parallel_context(parallel_context: ParallelContext):

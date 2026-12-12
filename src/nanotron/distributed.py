@@ -1,4 +1,5 @@
 import datetime
+import operator
 import os
 from functools import cache, lru_cache
 from typing import List, Optional, Tuple
@@ -24,6 +25,8 @@ def new_group(  # pylint: disable=function-redefined
     if len(ranks) == 0:
         raise ValueError("Cannot create a group with not ranks inside it")
 
+    # The profiler serializes process group ranks as JSON, which requires native Python integers.
+    ranks = [operator.index(rank) for rank in ranks]
     return dist.new_group(ranks=ranks, timeout=timeout, backend=backend, pg_options=pg_options)
 
 
