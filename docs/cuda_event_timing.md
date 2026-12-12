@@ -23,6 +23,10 @@ The implementation uses `torch.cuda.Event` with `enable_timing=True` to create s
 
 ## Usage
 
+Set `ENABLE_TIMERS=1` before launching training to include timers in the training metrics.
+`timers/dataloader_fetch` reports the seconds the host spent waiting for the latest microbatch
+from the data iterator. The measurement ends before copying tensors to the GPU.
+
 ### Basic Usage
 
 ```python
