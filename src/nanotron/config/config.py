@@ -97,9 +97,9 @@ class MetricsLoggingArgs:
 
     def __post_init__(self):
         if self.log_level not in [0, 1]:
-            raise ValueError(f"metrics_level should be either 0 (basic) or 1 (full) and not {self.level}")
+            raise ValueError(f"log_level should be either 0 (basic) or 1 (full) and not {self.log_level}")
         if self.log_detail_interval <= 0:
-            raise ValueError(f"metrics_interval should be a positive integer and not {self.interval}")
+            raise ValueError(f"log_detail_interval should be a positive integer and not {self.log_detail_interval}")
 
 
 @dataclass
@@ -390,12 +390,12 @@ class LRSchedulerArgs:
     min_decay_lr: float = None
 
     def __post_init__(self):
+        if self.lr_warmup_style is None:
+            self.lr_warmup_style = "linear"
         if self.lr_warmup_style not in ["linear", "constant"]:
             raise ValueError(
                 f"lr_warmup_style should be a string selected in ['linear', 'constant'] and not {self.lr_warmup_style}"
             )
-        if self.lr_warmup_style is None:
-            self.lr_warmup_style = "linear"
         if self.lr_decay_style is None:
             self.lr_decay_style = "linear"
         if self.lr_decay_style not in ["linear", "cosine", "1-sqrt"]:
