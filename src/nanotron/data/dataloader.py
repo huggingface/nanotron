@@ -43,9 +43,8 @@ def sanity_check_dataloader(
     while True:
         try:
             # Measure just the time to fetch the next batch
-            nanotron_timer("dataloader_fetch").start()
-            batch = next(dataloader_iter)
-            nanotron_timer("dataloader_fetch").end()
+            with nanotron_timer("dataloader_fetch", timer_type="cpu"):
+                batch = next(dataloader_iter)
 
             # Process the batch (this part is not timed as part of the dataloader fetch)
             # maybe numpy to torch
