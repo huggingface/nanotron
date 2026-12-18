@@ -126,9 +126,18 @@ Usually the go-to solution when models can't fit within a device. The basic idea
  - Cross-Entropy over sharded logits
  - Distributed samplers for generation
 
-[Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism](https://arxiv.org/abs/1909.08053) introduces that notion upon implementing one of the first large scale transformers:
-![Tensor parallelism in transformer model](assets/tensor_parallel_in_transformer.png)
-(Source: [link](https://arxiv.org/abs/1909.08053))
+In a [Megatron-LM](https://arxiv.org/abs/1909.08053) feed-forward block, each tensor-parallel rank computes a different slice of the hidden layer. In this two-rank example with `ALL_REDUCE`, the ranks start with the same input and sum their partial outputs after the second linear layer.
+
+```mermaid
+flowchart TD
+    X[Input] --> C0[Rank 0: column linear]
+    X --> C1[Rank 1: column linear]
+    C0 --> A0[GELU] --> R0[Rank 0: row linear]
+    C1 --> A1[GELU] --> R1[Rank 1: row linear]
+    R0 --> S[All-reduce: sum]
+    R1 --> S
+    S --> Y[Output on both ranks]
+```
 
 ## Pipeline parallelism
 
@@ -232,27 +241,33 @@ class DummyModel(nn.Module):
 
 ### Pipeline engine
 
-We now support two kinds of engines: `AllForwardAllBackward`, `OneForwardOneBackward`
+`AllForwardAllBackward` runs every forward pass before starting backpropagation. `OneForwardOneBackward` alternates passes after a warm-up. Here is the order of work on **stage 0 of a two-stage pipeline** with three microbatches. `F0` and `B0` are the forward and backward passes for microbatch 0.
 
-Pipeline engines are different schedules for the set of workloads. A great illustration for the different schedules we support for training can be found in [Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM
-](https://arxiv.org/abs/2104.04473). We support `All forward all backward` and `One forward one backward` currently (Figure 3 and top of figure 4).
+```mermaid
+flowchart LR
+    AF[AllForwardAllBackward] --> A0[F0] --> A1[F1] --> A2[F2] --> A3[B0] --> A4[B1] --> A5[B2]
+    OF[OneForwardOneBackward] --> O0[F0] --> O1[F1] --> O2[B0] --> O3[F2] --> O4[B1] --> O5[B2]
+```
 
-![Pipeline engine](assets/pipeline_engine.png)
-(Source: [link](https://arxiv.org/abs/2104.04473))
+With `OneForwardOneBackward`, stage 0 can release the activations for microbatch 0 before starting microbatch 2. See [Figures 3 and 4 of the Megatron-LM paper](https://arxiv.org/abs/2104.04473) for schedules across multiple stages.
 
 > **_IMPORTANT NOTE:_** When preparing your dataloader, make sure every tensor lives on a single rank, and other ranks must have `TensorPointer` to that rank. This is a requirement for the pipeline engine to work.
 
 ## ZeRO-1 optimizer
 
-ZeRO stands for "Zero Redundancy Optimizer", also known as "FSDP" in Pytorch. The goal of such techniques is to shard tensors across multiple devices instead of duplicating them. Consequently it allows for significant memory gains at the cost of some communication overhead (with potential ability to overlap computation and communication). Sharding is done across data parallel dimension There are three stages:
- - `Stage 1`: The optimizer states are sharded.
- - `Stage 2`: The gradients are sharded
- - `Stage 3`: The model weight are sharded
+[ZeRO (Zero Redundancy Optimizer)](https://www.microsoft.com/en-us/research/blog/zero-deepspeed-new-system-optimizations-enable-training-models-with-over-100-billion-parameters/) partitions training state across data-parallel ranks. Stage 1 shards optimizer states, stage 2 also shards gradients, and stage 3 additionally shards model parameters.
 
-As of now, we currently only support `stage 1`.
+Nanotron implements **stage 1**. Each rank keeps optimizer state only for its share of the parameters. After updating their shards, both ranks gather the updated weights. The optimizer states stay local.
 
-![ZeRO](assets/zero.png)
-(Source: [link](https://www.microsoft.com/en-us/research/blog/zero-deepspeed-new-system-optimizations-enable-training-models-with-over-100-billion-parameters/))
+```mermaid
+flowchart TD
+    S0[Rank 0: state for shard A] --> A[Update shard A]
+    S1[Rank 1: state for shard B] --> B[Update shard B]
+    A --> G[All-gather weights]
+    B --> G
+    G --> P0[Rank 0: weights A and B]
+    G --> P1[Rank 1: weights A and B]
+```
 
 # The awesome to have
 
