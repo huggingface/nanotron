@@ -127,7 +127,6 @@ Usually the go-to solution when models can't fit within a device. The basic idea
  - Distributed samplers for generation
 
 [Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism](https://arxiv.org/abs/1909.08053) introduces that notion upon implementing one of the first large scale transformers:
-![Tensor parallelism in transformer model](assets/tensor_parallel_in_transformer.png)
 (Source: [link](https://arxiv.org/abs/1909.08053))
 
 ## Pipeline parallelism
@@ -237,7 +236,6 @@ We now support two kinds of engines: `AllForwardAllBackward`, `OneForwardOneBack
 Pipeline engines are different schedules for the set of workloads. A great illustration for the different schedules we support for training can be found in [Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM
 ](https://arxiv.org/abs/2104.04473). We support `All forward all backward` and `One forward one backward` currently (Figure 3 and top of figure 4).
 
-![Pipeline engine](assets/pipeline_engine.png)
 (Source: [link](https://arxiv.org/abs/2104.04473))
 
 > **_IMPORTANT NOTE:_** When preparing your dataloader, make sure every tensor lives on a single rank, and other ranks must have `TensorPointer` to that rank. This is a requirement for the pipeline engine to work.
@@ -251,7 +249,6 @@ ZeRO stands for "Zero Redundancy Optimizer", also known as "FSDP" in Pytorch. Th
 
 As of now, we currently only support `stage 1`.
 
-![ZeRO](assets/zero.png)
 (Source: [link](https://www.microsoft.com/en-us/research/blog/zero-deepspeed-new-system-optimizations-enable-training-models-with-over-100-billion-parameters/))
 
 # The awesome to have
