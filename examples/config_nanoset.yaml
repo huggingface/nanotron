@@ -24,8 +24,11 @@ data_stages:
 - data:
     dataset:
       dataset_folder:
-        datasets/SlimPajama-6B/tokenized: 0.8
-        datasets/c4-es/tokenized: 0.2
+      - datasets/SlimPajama-6B/tokenized
+      - datasets/c4-es/tokenized
+      dataset_weights:
+      - 0.8
+      - 0.2
     num_loading_workers: 1
     seed: 42
   name: Third purpose training (Blended dataset)

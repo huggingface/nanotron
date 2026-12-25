@@ -61,7 +61,7 @@ To work with `Nanosets`, we just need to configure 1 argument:
           num_loading_workers: 0
           seed: 1234
     ```
-    3. If we specify a dictionary with paths and weights, we will create a `Nanoset` from the dataset files where each epoch will have a number of samples from each dataset according to the specified weights.
+    3. If we also specify `dataset_weights`, a list with one weight per path, we will create a `Nanoset` from the dataset files where each epoch will have a number of samples from each dataset according to the specified weights.
     ```yaml
     data_stages:
       - name: Third purpose training (Blended dataset)
@@ -69,8 +69,11 @@ To work with `Nanosets`, we just need to configure 1 argument:
         data:
           dataset:
             dataset_folder:
-              datasets/SlimPajama-6B: 0.8
-              datasets/testing_alpaca_small: 0.2
+            - datasets/SlimPajama-6B
+            - datasets/testing_alpaca_small
+            dataset_weights:
+            - 0.8
+            - 0.2
           num_loading_workers: 0
           seed: 1234
     ```

@@ -45,7 +45,6 @@ model:
     hidden_act: silu
     hidden_size: 576
     initializer_range: 0.041666666666666664
-    interleaved_rotary: false
     intermediate_size: 1536
     is_qwen2_config: true
     max_position_embeddings: 8192
@@ -85,7 +84,6 @@ parallelism:
   context_parallel_size: 1
   dp: 2
   expert_parallel_size: 1
-  moe_layer_recompute: false
   pp: 1
   pp_engine: 1f1b
   recompute_layer: false
