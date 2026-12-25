@@ -259,6 +259,13 @@ class TensorParallelEmbedding(nn.Embedding):
         self.min_id = self.rank * block_size
         self.max_id = (self.rank + 1) * block_size
 
+        # `padding_idx` is a global token id. Only the rank holding that row gets a padding index, shifted to its shard.
+        if padding_idx is not None:
+            assert -num_embeddings <= padding_idx < num_embeddings, "Padding_idx must be within num_embeddings"
+            if padding_idx < 0:
+                padding_idx += num_embeddings
+            padding_idx = padding_idx - self.min_id if self.min_id <= padding_idx < self.max_id else None
+
         super().__init__(
             block_size,
             embedding_dim,
