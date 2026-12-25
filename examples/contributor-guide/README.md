@@ -63,7 +63,7 @@
 - **Step 3**: Add `"remoteRoot": "${workspaceFolder}"` to your `launch.json`. it should look like this:
     - ![image](assets/10.png)
 - **Step 4**: 
-    - Run `./examples/contributor_guide/debug_tiny_llama.sh`
+    - Run `./examples/contributor-guide/debug_tiny_llama.sh`
         > - Make sure to match Tensor parallel value in `debug_config_tiny_llama.py` with `--nproc_per_node` in `debug_tiny_llama.sh` ! 
     - Manually put a breakpoint at `line 615` of `/root/nanotron/src/nanotron/models/llama.py`
     - Run debugguer session (`Command + shift + D + Enter`)
