@@ -25,6 +25,7 @@ from nanotron.parallel.sharded_parameters import SplitConfig, create_sharded_par
 from nanotron.parallel.tied_parameters import sync_tied_weights_gradients
 from nanotron.random import RandomStates, get_current_random_state, get_synced_random_state
 from nanotron.serialize import (
+    load_lr_scheduler,
     load_optimizer,
     load_random_states,
     load_weights,
@@ -32,8 +33,10 @@ from nanotron.serialize import (
     save_random_states,
     save_weights,
 )
+from nanotron.serialize import optimizer as serialize_optimizer
 from nanotron.serialize.metadata import TensorMetadata
 from torch.nn.parallel import DistributedDataParallel
+from torch.optim.lr_scheduler import LambdaLR
 
 
 def test_save_and_load_with_changed_topolgy():
@@ -501,6 +504,30 @@ def _test_save_optimizer_with_additional_state_dict_keys(parallel_context: Paral
     assert match, msg
 
     parallel_context.destroy()
+
+
+def test_load_lr_scheduler_resumes_at_the_saved_learning_rate(tmp_path, monkeypatch):
+    # The file name only depends on the parallel ranks, use a fixed one to run without a process group
+    monkeypatch.setattr(serialize_optimizer, "lr_scheduler_filename", lambda parallel_context, is_zero: "lr.pt")
+
+    def build():
+        optimizer = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=1.0)
+        return optimizer, LambdaLR(optimizer, lr_lambda=lambda step: 0.5**step)
+
+    # After 3 steps, the next step runs at 0.5**3
+    optimizer, lr_scheduler = build()
+    for _ in range(3):
+        optimizer.step()
+        lr_scheduler.step()
+    assert optimizer.param_groups[0]["lr"] == 0.125
+    (tmp_path / "lr_scheduler").mkdir()
+    torch.save(lr_scheduler.state_dict(), tmp_path / "lr_scheduler" / "lr.pt")
+
+    # Resuming continues at the same step and learning rate
+    new_optimizer, new_lr_scheduler = build()
+    load_lr_scheduler(new_lr_scheduler, is_zero=False, parallel_context=None, root_folder=tmp_path)
+    assert new_optimizer.param_groups[0]["lr"] == 0.125
+    assert new_lr_scheduler.last_epoch == 3
 
 
 # TODO @thomasw21: Test with a optimizer that uses `named_param_groups` instead of `param_groups`
