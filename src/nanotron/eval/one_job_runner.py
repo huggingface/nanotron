@@ -4,7 +4,7 @@ import datetime
 import math
 import os
 import subprocess
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 from datasets.download.streaming_download_manager import xPath
 
@@ -24,8 +24,8 @@ class LightEvalRunner:
         self.lighteval_config = config.lighteval
         self.parallel_context = parallel_context
 
-    def eval_single_checkpoint(self, uploaded_files: List[dict]) -> Tuple[str, str]:
-        """Run light evaluation on uploaded files."""
+    def eval_single_checkpoint(self, uploaded_files: Union[List[dict], str, os.PathLike]) -> Tuple[str, str]:
+        """Run light evaluation on uploaded files, or on a local checkpoint folder when there is no S3 upload."""
         if (
             self.config.lighteval.eval_interval is not None
             and self.config.general.step % self.config.lighteval.eval_interval != 0
@@ -34,6 +34,14 @@ class LightEvalRunner:
                 f"Skipping evaluation at step {self.config.general.step} because eval_interval is {self.config.lighteval.eval_interval}"
             )
             return
+        if isinstance(uploaded_files, (str, os.PathLike)):
+            # The trailing slash makes the job copy the folder's content, as for the S3 path below
+            return run_slurm_one_job(
+                config=self.config,
+                lighteval_config=self.lighteval_config,
+                model_checkpoint_path=os.path.join(uploaded_files, ""),
+                current_step=self.config.general.step,
+            )
         config_files = [
             f for f in uploaded_files if "config.py" in f["destination"] or "config.yaml" in f["destination"]
         ]
