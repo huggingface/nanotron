@@ -119,7 +119,11 @@ def lr_scheduler_builder(optimizer: Optimizer, lr_scheduler_args: LRSchedulerArg
             return initial_lr
 
         # Warmup phase
-        elif lr_scheduler_args.lr_warmup_style is not None and current_step <= lr_scheduler_args.lr_warmup_steps:
+        elif (
+            lr_scheduler_args.lr_warmup_style is not None
+            and lr_scheduler_args.lr_warmup_steps > 0
+            and current_step <= lr_scheduler_args.lr_warmup_steps
+        ):
             if lr_scheduler_args.lr_warmup_style == "linear":
                 lmbda = initial_lr * current_step / max(lr_scheduler_args.lr_warmup_steps, 1)
             elif lr_scheduler_args.lr_warmup_style == "constant":
