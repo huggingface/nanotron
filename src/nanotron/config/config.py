@@ -688,18 +688,20 @@ def get_config_from_file(
     with open(config_path) as f:
         config_dict = yaml.load(f, Loader=SafeLoader)
 
+    if model_config_class is not None:
+        # Build the model config here: once the dict reaches ModelArgs.__post_init__,
+        # it is turned into one of the built-in model config classes.
+        model_config = config_dict["model"]["model_config"]
+        if not isinstance(model_config, dict):
+            raise ValueError(f"model_config should be a dictionary and not {model_config}")
+        config_dict["model"]["model_config"] = get_config_from_dict(model_config, config_class=model_config_class)
+
     config = get_config_from_dict(
         config_dict,
         config_class=config_class,
         skip_unused_config_keys=skip_unused_config_keys,
         skip_null_keys=skip_null_keys,
     )
-    if model_config_class is not None:
-        if not isinstance(config.model.model_config, (dict, model_config_class)):
-            raise ValueError(
-                f"model_config should be a dictionary or a {model_config_class} and not {config.model.model_config}"
-            )
-        config.model.model_config = model_config_class(**config.model.model_config)
     return config
 
 
