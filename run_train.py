@@ -123,7 +123,6 @@ def get_dataloader_from_data_stage(
 
             tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
             tokenizer.padding_side = "left"
-            sequence_sep_tokens = [tokenizer.bos_token, tokenizer.eos_token, tokenizer.pad_token, tokenizer.unk_token]
             # assert bos or eos are present
             assert (
                 tokenizer.bos_token is not None or tokenizer.eos_token is not None
@@ -172,7 +171,6 @@ def get_dataloader_from_data_stage(
                 seed_worker=data.seed,
                 dataloader_drop_last=True,
                 use_position_ids=isinstance(trainer.model_config, Qwen2Config),
-                sequence_sep_tokens=sequence_sep_tokens,  # Used to generate position ids
             )
 
             # Check if we have enough samples for train_steps
