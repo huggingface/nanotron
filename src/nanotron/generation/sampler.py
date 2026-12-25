@@ -74,9 +74,8 @@ class TopPSampler(Sampler):
         cumulative_probs = torch.cumsum(sorted_probs, dim=-1, dtype=torch.float)  # [batch_size, vocab_size]
         # Find the smallest set of indices for which the cumulative probability mass exceeds p
         sorted_indices_to_remove = cumulative_probs <= (1 - self.p)
-        if self.min_tokens_to_keep > 1:
-            # Keep at least min_tokens_to_keep
-            sorted_indices_to_remove[..., -self.min_tokens_to_keep :] = 0
+        # Always keep at least one token, otherwise a small p removes every token and multinomial fails
+        sorted_indices_to_remove[..., -max(self.min_tokens_to_keep, 1) :] = 0
         # Construct the probability mask for original indices
         indices_to_remove = sorted_indices_to_remove.scatter(dim=1, index=sorted_indices, src=sorted_indices_to_remove)
         filter_probs = probs.masked_fill(indices_to_remove, self.filter_value)
@@ -165,8 +164,8 @@ class TopKSampler(Sampler):
     def __call__(self, sharded_logits: torch.Tensor) -> torch.Tensor:
         batch_size, vocab_per_shard = sharded_logits.shape
 
-        # Find local top-k logits and their indices
-        local_top_k_values, local_top_k_indices = torch.topk(sharded_logits, self.k, dim=-1)
+        # Find local top-k logits and their indices, k can't be larger than the shard
+        local_top_k_values, local_top_k_indices = torch.topk(sharded_logits, min(self.k, vocab_per_shard), dim=-1)
 
         # Add offset to the indices
         local_top_k_indices = local_top_k_indices + (dist.get_rank(self.pg) * vocab_per_shard)
@@ -213,7 +212,7 @@ class TopKSampler(Sampler):
 
         # Select global top-k from the gathered top-k, now the top-k is across all vocab, batch_size is sharded
         sharded_top_k_values, sharded_top_k_indices = torch.topk(
-            sharded_local_top_k_values, self.k, dim=-1
+            sharded_local_top_k_values, min(self.k, sharded_local_top_k_values.shape[-1]), dim=-1
         )  # [sharded_batch_size, k]
 
         # Select corresponding indices from the gathered indices
