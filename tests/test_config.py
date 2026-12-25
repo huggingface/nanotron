@@ -1,5 +1,9 @@
+from dataclasses import dataclass
+from pathlib import Path
+
 import pytest
-from nanotron.config import ModelArgs, RandomInit, SpectralMupInit
+import yaml
+from nanotron.config import ModelArgs, RandomInit, SpectralMupInit, get_config_from_file
 from nanotron.config.models_config import LlamaConfig, MoEConfig, Qwen2Config, Starcoder2Config
 
 
@@ -36,3 +40,36 @@ def test_model_args_sets_mup_on_restored_config():
 
     assert isinstance(model_args.model_config, LlamaConfig)
     assert model_args.model_config.is_using_mup is True
+
+
+TINY_LLAMA_CONFIG = Path(__file__).parent.parent / "examples" / "config_tiny_llama.yaml"
+
+
+@dataclass
+class CustomModelConfig:
+    hidden_size: int = 16
+    num_attention_heads: int = 4
+    num_key_value_heads: int = 4
+    vocab_size: int = 256
+    is_custom_config: bool = True
+
+
+def test_get_config_from_file_with_builtin_model_config_class():
+    config = get_config_from_file(TINY_LLAMA_CONFIG, model_config_class=LlamaConfig)
+
+    assert isinstance(config.model.model_config, LlamaConfig)
+    assert config.model.model_config.num_key_value_heads == 2
+
+
+def test_get_config_from_file_with_custom_model_config_class(tmp_path):
+    with open(TINY_LLAMA_CONFIG) as f:
+        config_dict = yaml.safe_load(f)
+    config_dict["model"]["model_config"] = {"hidden_size": 32, "is_custom_config": True}
+    config_path = tmp_path / "config.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(config_dict, f)
+
+    config = get_config_from_file(config_path, model_config_class=CustomModelConfig)
+
+    assert isinstance(config.model.model_config, CustomModelConfig)
+    assert config.model.model_config.hidden_size == 32
