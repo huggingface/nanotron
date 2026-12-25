@@ -22,7 +22,8 @@ dependencies = [
     "dacite",
     "tqdm",
     "datasets",
-    "torchtyping"
+    "torchtyping",
+    "psutil",
 ]
 
 [tool.setuptools.packages.find]
