@@ -400,3 +400,60 @@ def _test_tensor_parallel_embedding(parallel_context: ParallelContext, tp_mode: 
     )
 
     parallel_context.destroy()
+
+
+@pytest.mark.parametrize("tp,dp,pp", [pytest.param(i, 1, 1) for i in range(1, min(4, available_gpus()) + 1)])
+@pytest.mark.parametrize("tp_mode", list(TensorParallelLinearMode))
+@pytest.mark.parametrize("padding_idx_position", ["first_shard", "last_shard", "last_shard_negative"])
+@rerun_if_address_is_in_use()
+def test_tensor_parallel_embedding_padding_idx(
+    tp: int, dp: int, pp: int, tp_mode: TensorParallelLinearMode, padding_idx_position: str
+):
+    init_distributed(tp=tp, dp=dp, pp=pp)(_test_tensor_parallel_embedding_padding_idx)(
+        tp_mode=tp_mode, padding_idx_position=padding_idx_position
+    )
+
+
+def _test_tensor_parallel_embedding_padding_idx(
+    parallel_context: ParallelContext, tp_mode: TensorParallelLinearMode, padding_idx_position: str
+):
+    num_embeddings_per_rank = 4
+    embedding_dim = 3
+    tp_rank = dist.get_rank(parallel_context.tp_pg)
+    num_embeddings = parallel_context.tp_pg.size() * num_embeddings_per_rank
+
+    # `padding_idx` is a global token id, as in `torch.nn.Embedding`
+    padding_idx = {"first_shard": 1, "last_shard": num_embeddings - 2, "last_shard_negative": -2}[padding_idx_position]
+    sharded_embedding = TensorParallelEmbedding(
+        num_embeddings=num_embeddings,
+        embedding_dim=embedding_dim,
+        pg=parallel_context.tp_pg,
+        mode=tp_mode,
+        padding_idx=padding_idx,
+        device="cuda",
+    )
+    reference_embedding = torch_nn.Embedding(
+        num_embeddings=num_embeddings, embedding_dim=embedding_dim, padding_idx=padding_idx, device="cuda"
+    )
+    shard = slice(tp_rank * num_embeddings_per_rank, (tp_rank + 1) * num_embeddings_per_rank)
+    with torch.inference_mode():
+        dist.broadcast(
+            reference_embedding.weight, src=get_global_rank(parallel_context.tp_pg, 0), group=parallel_context.tp_pg
+        )
+        sharded_embedding.weight.copy_(reference_embedding.weight[shard])
+
+    # Look up every token once, so that every row of every shard gets a gradient unless it's the padding row
+    input_ids = torch.arange(num_embeddings, device="cuda")
+    weights = torch.arange(1, num_embeddings + 1, device="cuda", dtype=torch.float)[:, None]
+    if tp_mode is TensorParallelLinearMode.REDUCE_SCATTER:
+        # The output is scattered along the batch dimension
+        sharded_batch_size = num_embeddings // parallel_context.tp_pg.size()
+        sharded_weights = weights[tp_rank * sharded_batch_size : (tp_rank + 1) * sharded_batch_size]
+    else:
+        sharded_weights = weights
+
+    (sharded_embedding(input_ids) * sharded_weights).sum().backward()
+    (reference_embedding(input_ids) * weights).sum().backward()
+    torch.testing.assert_close(sharded_embedding.weight.grad, reference_embedding.weight.grad[shard], atol=0, rtol=0)
+
+    parallel_context.destroy()
