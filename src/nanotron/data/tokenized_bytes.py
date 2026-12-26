@@ -22,6 +22,7 @@ from nanotron.data.s3_utils import BOTO3_AVAILABLE, _get_s3_file_list, _get_s3_o
 from nanotron.data.samplers import MegatronPretrainingSampler
 from nanotron.logging import human_format, log_rank
 from nanotron.parallel import ParallelContext
+from nanotron.tp_loader import TPDataLoader
 from nanotron.utils import main_rank_first
 
 try:
@@ -667,10 +668,8 @@ def get_tb_dataloader(
     use_doc_masking: bool = False,
 ) -> DataLoader:
     # Only some rank require to run the dataloader.
-    if dist.get_rank(parallel_context.pp_pg) not in [
-        input_pp_rank,
-        output_pp_rank,
-    ]:
+    needs_data = dist.get_rank(parallel_context.pp_pg) in (input_pp_rank, output_pp_rank)
+    if not needs_data:
         dataset = EmptyInfiniteDataset(length=len(dataset))
 
     log_rank(
@@ -706,11 +705,19 @@ def get_tb_dataloader(
             parallel_context=parallel_context,
         )
 
-    return DataLoader(
-        dataset,
-        batch_sampler=batch_sampler,
-        num_workers=num_workers,
-        collate_fn=data_collator,
-        pin_memory=dataloader_pin_memory,
-        worker_init_fn=get_dataloader_worker_init(dp_rank=dist.get_rank(parallel_context.dp_pg)),
-    )
+    loader_args = {
+        "batch_sampler": batch_sampler,
+        "num_workers": num_workers,
+        "collate_fn": data_collator,
+        "pin_memory": dataloader_pin_memory,
+        "worker_init_fn": get_dataloader_worker_init(dp_rank=dist.get_rank(parallel_context.dp_pg)),
+    }
+    if cfg.share_tp_batches and needs_data and parallel_context.tp_pg.size() > 1:
+        # Both CLM collators produce at most four arrays of up to eight bytes per token.
+        return TPDataLoader(
+            dataset,
+            tp_group=parallel_context.tp_pg,
+            batch_bytes=4 * 8 * micro_batch_size * sequence_length,
+            **loader_args,
+        )
+    return DataLoader(dataset, **loader_args)

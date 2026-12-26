@@ -9,6 +9,21 @@ This will install the following dependencies:
 - `datatrove`: To preprocess the datasets
 - `numba`: To compile helper functions in order to speed up the creation of `Nanosets`
 - `transformers`: For the tokenizers
+## Sharing batches within a tensor-parallel group
+
+Set `share_tp_batches: true` in the Nanoset dataset configuration to use one
+TokenizedBytes loader per tensor-parallel group. This is off by default.
+Use it when repeated sample reads are a bottleneck and all ranks in each
+group share the same host and `/dev/shm` mount. Allow 64 bytes per token in
+a microbatch plus 8 KiB per active group for two alternating buffers.
+
+Each rank still builds the dataset for consumption tracking. Only TP rank
+zero starts workers, samples and collates. Peers copy each batch before
+transferring it to their own device. All ranks must iterate in lockstep.
+The extra host copy and one TP barrier per batch may outweigh the savings
+on fast storage. Single-rank groups and intermediate pipeline stages keep
+the ordinary loader.
+
 ## Data pre-processing
 To use this dataset, first, we need to preprocess the data using `datatrove`'s `DocumentTokenizer` pipeline. We invite you to take a look at `datatrove`, since it contains multiple features that allow, for example, filter out documents based on specific rules/criteria, extract text content from raw formats or scheduling the preprocessing in a Slurm cluster. We have also added a simple script capable of tokenizing datasets.
 
