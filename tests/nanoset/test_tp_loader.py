@@ -1,4 +1,5 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -69,3 +70,49 @@ def run_rank(rank, url):
 @pytest.mark.skipif(not dist.is_gloo_available(), reason="requires Gloo")
 def test_tp_loader(tmp_path):
     mp.spawn(run_rank, args=((tmp_path / "store").as_uri(),), nprocs=2)
+
+
+def run_tokenized_bytes(rank, url):
+    from nanotron.config import NanosetDatasetsArgs
+    from nanotron.data.tokenized_bytes import get_tb_dataloader
+
+    dist.init_process_group("gloo", init_method=url, rank=rank, world_size=2, timeout=timedelta(seconds=60))
+    try:
+        groups = [dist.new_group([i]) for i in range(2)]
+        local = groups[rank]
+        context = SimpleNamespace(
+            tp_pg=dist.group.WORLD, dp_pg=local, pp_pg=local, cp_pg=local, context_parallel_size=1
+        )
+        samples = [{"input_ids": np.arange(9) + i, "positions": np.arange(9)} for i in range(8)]
+        cfg = NanosetDatasetsArgs(dataset_folder="unused")
+        for positions in (False, True):
+            batches = []
+            for shared in (False, True):
+                cfg.share_tp_batches = shared
+                loader = get_tb_dataloader(
+                    dataset=samples,
+                    sequence_length=8,
+                    micro_batch_size=2,
+                    global_batch_size=2,
+                    cfg=cfg,
+                    num_workers=0,
+                    consumed_samples=2,
+                    num_samples=len(samples),
+                    parallel_context=context,
+                    input_pp_rank=0,
+                    output_pp_rank=0,
+                    dataloader_pin_memory=False,
+                    use_position_ids=positions,
+                )
+                assert isinstance(loader, TPDataLoader) == shared
+                batches.append(list(loader))
+            assert len(batches[0]) == len(batches[1]) == 3
+            np.testing.assert_equal(batches[0], batches[1])
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_gloo_available(), reason="requires Gloo")
+def test_tokenized_bytes(tmp_path):
+    pytest.importorskip("datatrove")
+    mp.spawn(run_tokenized_bytes, args=((tmp_path / "store").as_uri(),), nprocs=2)
