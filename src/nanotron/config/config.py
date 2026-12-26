@@ -164,6 +164,7 @@ class NanosetDatasetsArgs:
     dataset_max_tokens: Optional[List[int]] = None
     shuffle_files: Optional[bool] = False
     use_old_brrr_dataloader: Optional[bool] = False
+    share_tp_batches: bool = False
 
     def __post_init__(self):
         if isinstance(self.dataset_folder, str):  # Case 1: 1 Dataset folder
