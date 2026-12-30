@@ -30,7 +30,11 @@ from nanotron.parallel.tensor_parallel.nn import (
 from nanotron.random import RandomStates
 from nanotron.scaling.parametrization import SpectralMupParametrizator, StandardParametrizator
 from nanotron.logging import LogMixin
-from nanotron.nn.llama3_ring_attention import llama3_flash_attn_varlen_kvpacked_func, llama3_flash_attn_prepare_cu_seqlens
+from nanotron.nn.llama3_ring_attention import (
+    llama3_flash_attn_prepare_cu_seqlens,
+    llama3_flash_attn_varlen_kvpacked_func,
+    prepare_batched_causal_ring,
+)
 logger = logging.get_logger(__name__)
 
 
@@ -775,18 +779,14 @@ class Qwen2Model(nn.Module):
                 sequence_length = position_ids.shape[1]
                 assert sequence_length == local_sequence_length * self.parallel_context.cp_pg.size(), f"sequence_length={sequence_length} must be equal to local_sequence_length={local_sequence_length} * cp_pg.size()={self.parallel_context.cp_pg.size()}"
                 assert sequence_length % (2 * self.parallel_context.cp_pg.size()) == 0, f"Sequence length {sequence_length} must be divisible by {2 * self.parallel_context.cp_pg.size()} when using llama3 ring attention"
-                (
-                cu_seqlens_q,
-                cu_seqlens_k,
-                max_seqlen_q,
-                max_seqlen_k,
-                local_k_slice,
-                ) = llama3_flash_attn_prepare_cu_seqlens(
-                    cu_seqlens, # global cu_seqlens
-                    causal=True,
-                    rank=self.parallel_context.cp_pg.rank(),
-                    world_size=self.parallel_context.cp_pg.size(),
-                )
+                cp = self.parallel_context.cp_pg
+                if position_ids.shape[0] > 1 and cp.size() > 1:
+                    layout = prepare_batched_causal_ring(position_ids, cp.rank(), cp.size())
+                else:
+                    layout = llama3_flash_attn_prepare_cu_seqlens(
+                        cu_seqlens, causal=True, rank=cp.rank(), world_size=cp.size()
+                    )
+                cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, local_k_slice = layout
                 cu_seqlens = {
                     "cu_seqlens_q": cu_seqlens_q,
                     "cu_seqlens_k": cu_seqlens_k,

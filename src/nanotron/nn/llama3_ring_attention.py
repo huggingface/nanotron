@@ -7,6 +7,34 @@ from flash_attn.flash_attn_interface import (
     _flash_attn_varlen_backward,
 )
 
+def prepare_batched_causal_ring(position_ids: torch.Tensor, rank: int, world_size: int):
+    """Match the collator's per-row shards to rank-major all-gather buffers."""
+    batch, length = position_ids.shape
+    assert length % world_size == 0
+    width = length // world_size
+    left, right = rank * width, (rank + 1) * width
+    starts = position_ids[:, :right] == 0
+    starts[:, 0] = True  # independent rows, even when a document was truncated
+    columns = torch.arange(right, device=position_ids.device)
+    # Include the prefix of the document that crosses the left shard boundary.
+    first = (starts[:, :left + 1] * columns[:left + 1]).amax(dim=1)
+    keep = columns >= first[:, None]
+    q_starts = starts[:, left:].clone()
+    q_starts[:, 0] = True
+
+    def cumulative(flags, total):
+        offsets = flags.flatten().nonzero(as_tuple=True)[0].to(torch.int32)
+        return torch.cat((offsets, offsets.new_tensor([total])))
+
+    # All-gather stores [rank, batch, local_column]. FlashAttention expects
+    # keys in the same document order as the row-major local queries.
+    rows, cols = keep.nonzero(as_tuple=True)
+    indices = (cols // width * batch + rows) * width + cols % width
+    cu_q = cumulative(q_starts, batch * width)
+    cu_k = cumulative(starts[rows, cols], indices.numel())
+    return cu_q, cu_k, cu_q.diff().max().item(), cu_k.diff().max().item(), indices
+
+
 def llama3_flash_attn_prepare_cu_seqlens(
     cu_seqlens: torch.Tensor, causal: bool, rank: int, world_size: int
 ):
@@ -280,6 +308,10 @@ def llama3_flash_attn_varlen_backward(
                 }
             )
         _flash_attn_varlen_backward(**params)
+        if isinstance(local_k_slice, torch.Tensor):
+            # Advanced indexing returns copies. Restore rank-major order before reduce-scatter.
+            dkv_buffer[0].index_copy_(0, local_k_slice, dk_i)
+            dkv_buffer[1].index_copy_(0, local_k_slice, dv_i)
 
         if heads_k_stride != nheads_k:
             # reduce_scatter needs contiguous buffer
