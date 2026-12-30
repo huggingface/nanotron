@@ -14,6 +14,7 @@ from nanotron.generation.generate_store import Store, attach_store
 from nanotron.generation.sampler import BasicSampler, GreedySampler, SamplerType, TopKSampler, TopPSampler
 from nanotron.helpers import log_throughput
 from nanotron.models.llama import LlamaModel
+from nanotron.models.starcoder2 import GPTModel
 from nanotron.parallel import ParallelContext
 from nanotron.parallel.pipeline_parallel.block import get_min_max_rank
 from nanotron.parallel.pipeline_parallel.context_manager import attach_pipeline_state_to_model
@@ -194,6 +195,32 @@ def get_position_ids(input_ids, tokenizer):
     return position_ids
 
 
+def _decode_prefix(model, state, tokenizer, logits_are_batch_first=True):
+    if isinstance(state.new_input_ids, torch.Tensor):
+        ids = torch.cat(state.generation_ids, dim=-1)
+        mask = torch.cat(state.generation_mask, dim=-1)
+    else:
+        ids, mask = state.new_input_ids, state.new_input_mask
+    return _generation_forward(model, ids, mask, tokenizer, logits_are_batch_first)
+
+
+def _generation_forward(model, input_ids, input_mask, tokenizer, logits_are_batch_first=True):
+    """Return batch-first logits on the output rank, preserving pipeline pointers elsewhere."""
+    if isinstance(model, (LlamaModel, GPTModel)):
+        # Llama and StarCoder2 emit [sequence, batch, vocab].
+        logits = model(input_ids=input_ids, input_mask=input_mask)
+        return logits.transpose(0, 1) if isinstance(logits, torch.Tensor) else logits
+
+    position_ids = get_position_ids(input_ids, tokenizer) if isinstance(input_ids, torch.Tensor) else input_ids
+    logits = model(input_ids=input_ids, position_ids=position_ids)
+    if isinstance(logits, torch.Tensor):
+        if logits.ndim == 2:
+            logits = logits.view(*position_ids.shape, -1)
+        if not logits_are_batch_first:
+            logits = logits.transpose(0, 1)
+    return logits
+
+
 @torch.inference_mode()
 def decode_text(
     input_iter: Iterable[GenerationInput],
@@ -290,30 +317,9 @@ def decode_text(
                 for state_id, state in enumerate(decoder_states):
                     new_decoder_states.append(state)
                     # Get the new logits
-                    if generation_config.use_cache:
+                    if generation_config and generation_config.use_cache:
                         raise NotImplementedError("Use-cache is not supported for now")
-                        with attach_store(model=model, store=state.store):
-                            position_ids = get_position_ids(state.new_input_ids, tokenizer)
-                            sharded_logits = model(
-                                input_ids=state.new_input_ids,
-                                position_ids=position_ids,  # [batch_size, seq_len]
-                            )
-                    else:
-                        if isinstance(state.new_input_ids, torch.Tensor):
-                            batch_generated_ids = torch.cat(state.generation_ids, dim=-1)
-                            batch_generated_mask = torch.cat(state.generation_mask, dim=-1)
-                        else:
-                            batch_generated_ids = state.new_input_ids
-                            batch_generated_mask = state.new_input_mask
-                        position_ids = get_position_ids(batch_generated_ids, tokenizer)
-                        sharded_logits = model(
-                            input_ids=batch_generated_ids,
-                            position_ids=position_ids,  # [batch_size, seq_len]
-                        )  # [batch_size*seq_len, vocab_size]
-
-                    sharded_logits = sharded_logits.view(*position_ids.shape, -1)  # [batch_size, seq_len, vocab_size]
-                    if isinstance(sharded_logits, torch.Tensor) and not logits_are_batch_first:
-                        sharded_logits = sharded_logits.transpose(0, 1)
+                    sharded_logits = _decode_prefix(model, state, tokenizer, logits_are_batch_first)
                     # Communicate
                     nb_send: int = 0
                     if is_decoder_input_rank:
@@ -614,14 +620,13 @@ def decode_tokenized(
                 for state_id, state in enumerate(decoder_states):
                     new_decoder_states.append(state)
                     # Get the new logits
-                    with attach_store(model=model, store=state.store):
-                        position_ids = get_position_ids(state.new_input_ids, tokenizer)
-                        sharded_logits = model(
-                            input_ids=state.new_input_ids,
-                            position_ids=position_ids,  # [batch_size, seq_len]
-                        )
-                        if isinstance(sharded_logits, torch.Tensor):
-                            sharded_logits = sharded_logits.transpose(0, 1)
+                    if generation_config and generation_config.use_cache:
+                        with attach_store(model=model, store=state.store):
+                            sharded_logits = _generation_forward(
+                                model, state.new_input_ids, state.new_input_mask, tokenizer
+                            )
+                    else:
+                        sharded_logits = _decode_prefix(model, state, tokenizer)
 
                     # Communicate
                     # TODO @thomasw21: Make a diagram to show how this works

@@ -236,3 +236,22 @@ def get_attention_mask(position_ids, seq_length):
             torch.ones(cu_seqlens[i + 1] - cu_seqlens[i], cu_seqlens[i + 1] - cu_seqlens[i])
         )
     return attention_mask.to(torch.bool), cu_seqlens  # [seq_length, seq_length]
+
+
+def self_attention_with_padding(attention, query, key, value, mask):
+    """Pack valid tokens for variable-length attention during uncached evaluation."""
+    if attention.training:
+        return attention(query, key, value, mask, mask)
+
+    # Cumulative lengths count only valid tokens. Leaving padding in Q/K/V
+    # would shift the boundaries of all subsequent sequences in the batch.
+    indices = mask.flatten().nonzero(as_tuple=True)[0]
+    packed = attention(
+        query.index_select(0, indices),
+        key.index_select(0, indices),
+        value.index_select(0, indices),
+        mask,
+        mask,
+    )
+    output = packed.new_zeros((mask.numel(), *packed.shape[1:]))
+    return output.index_copy_(0, indices, packed)
