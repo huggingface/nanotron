@@ -523,8 +523,10 @@ class DistributedTrainer:
         ],
         **kwargs,
     ) -> None:
+        last_saved_step = None
         if self.config.checkpoints.save_initial_state and self.init_checkpoint_path is None:
             self.save_checkpoint()
+            last_saved_step = self.iteration_step
 
         self.pipeline_engine: PipelineEngine = self.config.parallelism.pp_engine
 
@@ -593,10 +595,11 @@ class DistributedTrainer:
                 # Checkpoint
                 if self.iteration_step % self.config.checkpoints.checkpoint_interval == 0:
                     self.save_checkpoint()
+                    last_saved_step = self.iteration_step
 
         dist.barrier()  # let's wait for everyone before leaving
 
-        if self.config.checkpoints.save_final_state:
+        if self.config.checkpoints.save_final_state and self.iteration_step != last_saved_step:
             self.save_checkpoint()
 
         self.post_training()
