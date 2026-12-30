@@ -32,6 +32,7 @@ from nanotron.generation.generate_store import AttachableStore
 from nanotron.logging import log_rank
 from nanotron.models import NanotronModel
 from nanotron.nn.activations import ACT2FN
+from nanotron.nn.attention import self_attention_with_padding
 from nanotron.nn.layer_norm import TritonRMSNorm
 from nanotron.parallel import ParallelContext
 from nanotron.parallel.parameters import NanotronParameter
@@ -684,8 +685,6 @@ class CausalSelfAttention(nn.Module, AttachableStore):
         # [batch_size, seq_length, num_heads, d_qk]
         key_states, value_states = torch.split(key_value_states, 1, dim=2)
 
-        q_sequence_mask = sequence_mask
-        kv_sequence_mask = sequence_mask
 
         kv_length = key_states.shape[1]
         # [batch_size, seq_length, num_heads, d_qk]
@@ -701,12 +700,8 @@ class CausalSelfAttention(nn.Module, AttachableStore):
             batch_size * kv_length, self.n_local_kv_heads, self.d_v
         )  # [batch_size * kv_length, self.n_heads, d_v]
 
-        attention_output = self.attention(
-            query_states=query_states,
-            key_states=key_states,
-            value_states=value_states,
-            q_sequence_mask=q_sequence_mask,
-            kv_sequence_mask=kv_sequence_mask,
+        attention_output = self_attention_with_padding(
+            self.attention, query_states, key_states, value_states, sequence_mask
         )
 
         attention_output = (

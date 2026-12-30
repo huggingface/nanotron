@@ -33,6 +33,7 @@ from nanotron.config import ParallelismArgs, Starcoder2Config
 from nanotron.generation.generate_store import AttachableStore
 from nanotron.models import NanotronModel
 from nanotron.nn.activations import ACT2FN
+from nanotron.nn.attention import self_attention_with_padding
 from nanotron.nn.layer_norm import TritonLayerNorm
 from nanotron.parallel import ParallelContext
 from nanotron.parallel.parameters import NanotronParameter
@@ -855,21 +856,15 @@ class CausalSelfMQA(nn.Module, AttachableStore):
 
         else:
             query_states, key_states = self.maybe_rotary(query_states, key_states, past_key_values_length=0)
-            q_sequence_mask = sequence_mask
-            kv_sequence_mask = sequence_mask
 
             kv_length = key_states.shape[seq_length_dim]
             query_states = query_states.view(batch_size * q_length, self.n_heads, self.d_qk)
             key_states = key_states.view(batch_size * kv_length, 1, self.d_qk)
             value_states = value_states.view(batch_size * kv_length, 1, self.d_v)
 
-            attention_output = self.attention(
-                query_states=query_states,  # [batch_size * q_length, num_heads, d_qk]
-                key_states=key_states,  # [batch_size * kv_length, 1, d_qk]
-                value_states=value_states,  # [batch_size * kv_length, 1, d_v]
-                q_sequence_mask=q_sequence_mask,
-                kv_sequence_mask=kv_sequence_mask,
-            )  # [batch_size, num_heads, seq_length, d_v]
+            attention_output = self_attention_with_padding(
+                self.attention, query_states, key_states, value_states, sequence_mask
+            )
 
         output = self.o(unshape(attention_output))
 
@@ -1105,8 +1100,6 @@ class CausalSelfGQA(nn.Module, AttachableStore):
         else:
             # Apply rotary embeddings to query/key states
             query_states, key_states = self.maybe_rotary(query_states, key_states, past_key_values_length=0)
-            q_sequence_mask = sequence_mask
-            kv_sequence_mask = sequence_mask
 
             kv_length = key_states.shape[1]
             # [batch_size, seq_length, num_heads, head_dim]
@@ -1121,13 +1114,9 @@ class CausalSelfGQA(nn.Module, AttachableStore):
             value_states = value_states.reshape(
                 batch_size * kv_length, self.n_local_kv_heads, self.head_dim
             )  # [batch_size * kv_length, self.n_local_kv_heads, head_dim]
-            attention_output = self.attention(
-                query_states=query_states,
-                key_states=key_states,
-                value_states=value_states,
-                q_sequence_mask=q_sequence_mask,
-                kv_sequence_mask=kv_sequence_mask,
-            )  # [batch_size * seq_length, self.n_local_q_heads, head_dim]
+            attention_output = self_attention_with_padding(
+                self.attention, query_states, key_states, value_states, sequence_mask
+            )
 
         attention_output = attention_output.view(batch_size, q_length, self.n_local_q_heads * self.head_dim).transpose(
             0, 1
