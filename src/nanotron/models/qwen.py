@@ -149,6 +149,9 @@ class Qwen2Attention(LogMixin, nn.Module):
         self.cp_pg_size = cp_pg.size()
         self.cp_pg = cp_pg
 
+        if self.cp_pg_size > 1 and config._attn_implementation != "llama3_ring_attention":
+            raise ValueError("Qwen2 with context_parallel_size > 1 requires llama3_ring_attention")
+
         # Head configuration
         self.num_heads = config.num_attention_heads
         self.local_num_heads = self.num_heads // self.tp_pg_size

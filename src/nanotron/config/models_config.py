@@ -175,27 +175,16 @@ class Qwen2Config:
         if self.moe_config and self.moe_config.layers == [-1]:
             self.moe_config.layers = list(range(self.num_hidden_layers))
 
-        # Validate that the attention implementation is valid
-        if self._attn_implementation is not None:
-            assert (
-                self._attn_implementation in ALL_ATTENTION_FUNCTIONS
-            ), f"Invalid attention implementation: {self._attn_implementation}. Available options are: {ALL_ATTENTION_FUNCTIONS.keys()}"
-
-        if self.sliding_window_size is not None:
-            assert self._attn_implementation in [
-                "flex_attention",
-                "flash_attention_2",
-                "llama3_ring_attention",
-            ], "Sliding window is only supported for Flex Attention and Flash Attention 2"
+        # Qwen2Attention.forward currently implements only packed QKV.
+        if not self._use_qkv_packed:
+            raise ValueError("Qwen2 requires _use_qkv_packed=True")
+        if self._attn_implementation not in ("flash_attention_2", "llama3_ring_attention"):
+            raise ValueError(
+                f"Unsupported Qwen2 attention backend {self._attn_implementation!r}. "
+                "Choose flash_attention_2 or llama3_ring_attention."
+            )
         if self.flex_attention_mask is not None:
-            assert (
-                self._attn_implementation == "flex_attention"
-            ), "Flex attention mask is only supported for flex attention"
-            assert self.flex_attention_mask in [
-                "sliding_window",
-                "document",
-                "sliding_window_document",
-            ], "Flex attention mask must be one of ['sliding_window', 'document', 'sliding_window_document']"
+            raise ValueError("Qwen2 packed attention does not support flex_attention_mask")
         if self.no_rope_layer is not None:
             assert (
                 self.num_hidden_layers % self.no_rope_layer == 0
