@@ -50,8 +50,15 @@ class RecvGrad:
         return self.p2p.recv_tensors(num_tensors=1, from_rank=self.from_rank)[0]
 
 
+def _queue_field():
+    return dataclasses.field(default_factory=collections.deque, init=False, repr=False, compare=False)
+
+
+@dataclasses.dataclass
 class PipelineBatchState(ABC):
-    activations_buffer = collections.deque()
+    activations_buffer: collections.deque = _queue_field()
+    microbatches_activations_to_send: collections.deque = _queue_field()
+    microbatches_activations_to_recv: collections.deque = _queue_field()
 
     @abstractmethod
     def register_activation_requiring_backward(self, activation: torch.Tensor):
@@ -88,14 +95,12 @@ class PipelineBatchState(ABC):
 
 @dataclasses.dataclass
 class PipelineTrainBatchState(PipelineBatchState):
-    microbatches_activations_to_send = collections.deque()
-    microbatches_activations_to_recv = collections.deque()
-    microbatches_grads_to_send = collections.deque()
-    microbatches_grads_to_recv = collections.deque()
-    grads_buffer = collections.deque()
+    microbatches_grads_to_send: collections.deque = _queue_field()
+    microbatches_grads_to_recv: collections.deque = _queue_field()
+    grads_buffer: collections.deque = _queue_field()
 
     # List of list, first index represent micro_batch_id, second index represent activations that needs to be popped
-    microbatches_activations_requiring_backward = collections.deque()
+    microbatches_activations_requiring_backward: collections.deque = _queue_field()
 
     # Reinitialise counter
     nb_backwards = 0
@@ -199,10 +204,6 @@ class PipelineTrainBatchState(PipelineBatchState):
 
 @dataclasses.dataclass
 class PipelineEvalBatchState(PipelineBatchState):
-    microbatches_activations_to_send = collections.deque()
-    microbatches_activations_to_recv = collections.deque()
-    activations_buffer = collections.deque()
-
     def register_activation_requiring_backward(self, activation: torch.Tensor):
         pass
 
