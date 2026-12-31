@@ -78,14 +78,15 @@ class P2PTensorMetaData:
 
     @staticmethod
     def to_first_metadata(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
-        # TODO @nouamane: avoid having two metadata comms, and preallocate shape/stride instead
+        # Batched sends of contiguous views transfer only the logical payload.
+        contiguous = tensor.is_contiguous()
         return torch.tensor(
             [
                 len(tensor.shape),
                 len(tensor.stride()),
-                IS_CONTIGUOUS_TO_ID[tensor.is_contiguous()],
-                get_untyped_storage(tensor).size(),
-                tensor.storage_offset(),
+                IS_CONTIGUOUS_TO_ID[contiguous],
+                tensor.numel() * tensor.element_size() if contiguous else get_untyped_storage(tensor).size(),
+                0 if contiguous else tensor.storage_offset(),
                 DTYPE_TO_ID[tensor.dtype],
                 REQUIRES_GRAD_TO_ID[tensor.requires_grad],
             ],
@@ -386,15 +387,14 @@ class BatchTensorSendRecvState:
         return f"BatchTensorSendRecvState(first_metadata_p2p_ops={len(self.first_metadata_p2p_ops)}, second_metadata_p2p_ops={len(self.second_metadata_p2p_ops)}, data_p2p_ops={len(self.data_p2p_ops)}, recv_first_metadata_buffers={len(self.recv_first_metadata_buffers)}, recv_from_ranks={self.recv_from_ranks})"
 
     def add_send(self, tensor: torch.Tensor, to_rank: int, tag: int = 0):
+        buffer = tensor.detach() if tensor.is_contiguous() else view_as_contiguous(tensor)
         self.first_metadata_p2p_ops.append(
             self.p2p._send_first_metadata_p2p_op(tensor=tensor, to_rank=to_rank, tag=tag)
         )
         self.second_metadata_p2p_ops.append(
             self.p2p._send_second_metadata_p2p_op(tensor=tensor, to_rank=to_rank, tag=tag)
         )
-        self.data_p2p_ops.append(
-            self.p2p._send_data_p2p_op(tensor=view_as_contiguous(tensor), to_rank=to_rank, tag=tag)
-        )
+        self.data_p2p_ops.append(self.p2p._send_data_p2p_op(tensor=buffer, to_rank=to_rank, tag=tag))
 
     def add_recv(self, from_rank: int, tag: int = 0) -> int:
         """
