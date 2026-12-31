@@ -38,7 +38,16 @@ def clip_grad_norm(
     for _, p in named_parameters:
         assert p.requires_grad, "clip_grad_norm_ only supports Tensors that require grad"
 
+    # A rank without local gradients must still participate in the norm reduction.
+    if named_parameters:
+        empty_device = named_parameters[0][1].device
+    else:
+        empty_device = torch.device("cuda" if dist.get_backend(mp_pg) == "nccl" else "cpu")
+
     if grad_accumulator is None:
+        # Unused trainable parameters can have grad=None. Accumulator buffers
+        # remain valid independently of the parameter's grad attribute.
+        named_parameters = [(name, p) for name, p in named_parameters if p.grad is not None]
         grads = [
             p.grad for _, p in named_parameters if not p.is_tied or world_rank == p.get_tied_info().global_ranks[0]
         ]
@@ -57,7 +66,7 @@ def clip_grad_norm(
                 torch.stack([torch.linalg.vector_norm(g.detach(), ord=torch.inf, dtype=torch.float) for g in grads])
             )
         else:
-            total_norm = torch.zeros([], dtype=torch.float, device=torch.device("cuda"))
+            total_norm = torch.zeros([], dtype=torch.float, device=empty_device)
         dist.all_reduce(total_norm, group=mp_pg, op=dist.ReduceOp.MAX)
 
     else:
@@ -69,7 +78,7 @@ def clip_grad_norm(
                 dtype=torch.float,
             ).pow(norm_type)
         else:
-            total_norm = torch.zeros([], dtype=torch.float, device=torch.device("cuda"))
+            total_norm = torch.zeros([], dtype=torch.float, device=empty_device)
         dist.all_reduce(total_norm, group=mp_pg, op=dist.ReduceOp.SUM)
         total_norm.pow_(1.0 / norm_type)
 
