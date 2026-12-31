@@ -241,6 +241,7 @@ class BasicSampler(Sampler):
     """Basic sampler that samples from the full vocab according to the logits."""
 
     pg: dist.ProcessGroup
+    temperature: float = 1.0
 
     def __call__(self, sharded_logits: torch.Tensor) -> torch.Tensor:
         # We will cross batch and vocab shards to sample from the full vocab and a part of the batch
@@ -275,7 +276,7 @@ class BasicSampler(Sampler):
 
         logits = torch.cat(local_sharded_logits_out, dim=-1)  # [sharded_batch_size, vocab_size]
 
-        probs = torch.softmax(logits.to(dtype=torch.float), dim=-1)  # [batch_size, vocab_size]
+        probs = torch.softmax(logits.to(dtype=torch.float) / self.temperature, dim=-1)  # [batch_size, vocab_size]
 
         # Sample from the probabilities
         sampled_indices = torch.multinomial(probs, num_samples=1)

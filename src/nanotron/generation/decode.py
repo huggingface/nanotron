@@ -194,6 +194,27 @@ def get_position_ids(input_ids, tokenizer):
     return position_ids
 
 
+def _build_sampler(config: GenerationArgs, pg: ProcessGroup):
+    sampler_type = config.sampler or SamplerType.GREEDY
+    if isinstance(sampler_type, str):
+        sampler_type = SamplerType[sampler_type.upper()]
+    if sampler_type == SamplerType.GREEDY:
+        return GreedySampler(pg=pg)
+
+    temperature = config.temperature if config.temperature is not None else 1.0
+    if temperature <= 0:
+        raise ValueError("Sampling temperature must be positive")
+    if sampler_type == SamplerType.TOP_K:
+        k = config.top_k if config.top_k is not None else TopKSampler.k
+        return TopKSampler(pg=pg, k=k, temperature=temperature)
+    if sampler_type == SamplerType.TOP_P:
+        p = config.top_p if config.top_p is not None else TopPSampler.p
+        return TopPSampler(pg=pg, p=p, temperature=temperature)
+    if sampler_type == SamplerType.BASIC:
+        return BasicSampler(pg=pg, temperature=temperature)
+    raise NotImplementedError(f"Sampler type {sampler_type} is not implemented")
+
+
 @torch.inference_mode()
 def decode_text(
     input_iter: Iterable[GenerationInput],
@@ -214,13 +235,9 @@ def decode_text(
     """
     decoder_input_rank, decoder_logit_rank = get_min_max_rank(module=model)
 
-    if generation_config:
-        if isinstance(generation_config.sampler, str):
-            sampler_type = SamplerType(generation_config.sampler.upper())
-        else:
-            sampler_type = generation_config.sampler
-    else:
-        sampler_type = SamplerType.GREEDY
+    if generation_config is None:
+        generation_config = GenerationArgs()
+    sampler = _build_sampler(generation_config, parallel_context.tp_pg)
 
     # Compute flag
     is_decoder_input_rank = dist.get_rank(parallel_context.pp_pg) == decoder_input_rank
@@ -231,7 +248,7 @@ def decode_text(
 
     # replicate input for n_samples times when using TOP_P or TOP_K samplers, in order to get diverse results
     if generation_config and generation_config.n_samples:
-        if sampler_type != SamplerType.TOP_P and sampler_type != SamplerType.TOP_K:
+        if not isinstance(sampler, (TopPSampler, TopKSampler)):
             raise ValueError("Only support n_samples for TOP_P and TOP_K sampler")
         input_iter = [
             GenerationInput(text=input.text) for input in input_iter for _ in range(generation_config.n_samples)
@@ -344,18 +361,6 @@ def decode_text(
 
                     if is_decoder_logit_rank:
                         assert isinstance(sharded_logits, torch.Tensor)
-
-                        # run a logit chooser.
-                        if sampler_type == SamplerType.GREEDY:
-                            sampler = GreedySampler(pg=parallel_context.tp_pg)
-                        elif sampler_type == SamplerType.TOP_K:
-                            sampler = TopKSampler(pg=parallel_context.tp_pg)
-                        elif sampler_type == SamplerType.TOP_P:
-                            sampler = TopPSampler(pg=parallel_context.tp_pg)
-                        elif sampler_type == SamplerType.BASIC:
-                            sampler = BasicSampler(pg=parallel_context.tp_pg)
-                        else:
-                            raise NotImplementedError(f"Sampler type {sampler_type} is not implemented")
 
                         new_decoder_input_ids = sampler(sharded_logits=sharded_logits[:, -1, :])
 
@@ -552,13 +557,9 @@ def decode_tokenized(
     if returns_logits:
         raise NotImplementedError("return_logits is not implemented yet")
 
-    if generation_config:
-        if isinstance(generation_config.sampler, str):
-            sampler_type = SamplerType(generation_config.sampler.upper())
-        else:
-            sampler_type = generation_config.sampler
-    else:
-        sampler_type = SamplerType.GREEDY
+    if generation_config is None:
+        generation_config = GenerationArgs()
+    sampler = _build_sampler(generation_config, parallel_context.tp_pg)
 
     decoder_input_rank, decoder_logit_rank = get_min_max_rank(module=model)
 
@@ -654,26 +655,6 @@ def decode_tokenized(
 
                     if is_decoder_logit_rank:
                         assert isinstance(sharded_logits, torch.Tensor)
-
-                        # run a logit chooser.
-                        if sampler_type == SamplerType.GREEDY:
-                            sampler = GreedySampler(pg=parallel_context.tp_pg)
-                        elif sampler_type == SamplerType.TOP_K:
-                            sampler = TopKSampler(
-                                pg=parallel_context.tp_pg,
-                                k=generation_config.top_k,
-                                temperature=generation_config.temperature,
-                            )
-                        elif sampler_type == SamplerType.TOP_P:
-                            sampler = TopPSampler(
-                                pg=parallel_context.tp_pg,
-                                p=generation_config.top_p,
-                                temperature=generation_config.temperature,
-                            )
-                        elif sampler_type == SamplerType.BASIC:
-                            sampler = BasicSampler(pg=parallel_context.tp_pg)
-                        else:
-                            raise NotImplementedError(f"Sampler type {sampler_type} is not implemented")
 
                         new_decoder_input_ids = sampler(sharded_logits=sharded_logits[:, -1, :])
 
