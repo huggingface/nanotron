@@ -245,6 +245,10 @@ class CoreAttention(nn.Module):
             ), "Current version of flash-attn doesn't support sliding window: `pip install flash-attn>=2.3`"
         self.sliding_window_size = config.sliding_window_size if layer_idx not in config.global_attn_layers else None
 
+    @property
+    def window_size(self) -> Tuple[int, int]:
+        return (self.sliding_window_size - 1, 0) if self.sliding_window_size is not None else (-1, -1)
+
     @checkpoint_method(attr_name="checkpoint_attention")
     def forward(
         self,
@@ -276,7 +280,7 @@ class CoreAttention(nn.Module):
             dropout_p=self.dropout if self.training else 0.0,
             softmax_scale=None,  # defaults to 1/sqrt(d_qk)
             causal=causal,
-            window_size=(self.sliding_window_size - 1, 0) if self.sliding_window_size is not None else (-1, -1),
+            window_size=self.window_size,
             return_attn_probs=False,
         )
 
@@ -804,7 +808,8 @@ class CausalSelfMQA(nn.Module, AttachableStore):
                     max_seqlen_k=max_seqlen_k,
                     dropout_p=0.0,
                     softmax_scale=None,
-                    causal=True,  # True in prefill phase, False in subsequent phases
+                    causal=True,
+                    window_size=self.attention.window_size,
                     return_attn_probs=False,
                 )  # (total_unpadded, n_local_q_heads, d_v)
 
@@ -841,6 +846,7 @@ class CausalSelfMQA(nn.Module, AttachableStore):
                     cache_seqlens=position_offsets.contiguous(),
                     softmax_scale=None,
                     causal=True,
+                    window_size=self.attention.window_size,
                     rotary_interleaved=False,  # GPT-NeoX style
                 )
 
@@ -849,7 +855,7 @@ class CausalSelfMQA(nn.Module, AttachableStore):
                     "key": k_cache,  # flash-attn has updated with new key_states using cache_seqlens
                     "value": v_cache,
                     "position_offsets": position_offsets,
-                    "past_key_values_length": past_key_values_length,
+                    "past_key_values_length": past_key_values_length + q_length,
                 }
             )
 
@@ -1045,7 +1051,8 @@ class CausalSelfGQA(nn.Module, AttachableStore):
                     max_seqlen_k=max_seqlen_k,
                     dropout_p=0.0,
                     softmax_scale=None,
-                    causal=True,  # True in prefill phase, False in subsequent phases
+                    causal=True,
+                    window_size=self.attention.window_size,
                     return_attn_probs=False,
                 )  # (total_unpadded, n_local_q_heads, d_v)
 
@@ -1086,20 +1093,16 @@ class CausalSelfGQA(nn.Module, AttachableStore):
                     cache_seqlens=position_offsets.contiguous(),
                     softmax_scale=None,
                     causal=True,
+                    window_size=self.attention.window_size,
                     rotary_interleaved=False,  # GPT-NeoX style
                 )
 
-            # Update store
-            if past_key_values_length == 0:
-                past_key_values_length = sequence_mask.shape[1] - 1  # we add 1 when we load the value
-            else:
-                past_key_values_length += 1
             store.update(
                 {
                     "key": k_cache,  # flash-attn has updated with new key_states using cache_seqlens
                     "value": v_cache,
                     "position_offsets": position_offsets,
-                    "past_key_values_length": past_key_values_length,
+                    "past_key_values_length": past_key_values_length + q_length,
                 }
             )
         else:
