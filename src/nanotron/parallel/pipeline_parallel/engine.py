@@ -50,9 +50,11 @@ class PipelineEngine(ABC):
         if not isinstance(output, dict):
             output = {"loss": output}
 
-        # We normalize our loss
+        # The trainer sums both metrics over microbatches.
         if not isinstance(output["loss"], TensorPointer):
             output["loss"] = output["loss"] / self.nb_microbatches
+            if isinstance(output.get("z_loss"), torch.Tensor):
+                output["z_loss"] = output["z_loss"] / self.nb_microbatches
 
         # Add output as activations that require backward pass
         if not isinstance(output["loss"], TensorPointer):
