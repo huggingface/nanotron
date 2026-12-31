@@ -1,0 +1,224 @@
+# r1_smollm2_real.yaml -- R1: the REAL SmolLM2-135M architecture on a real ON-DISK dataset.
+#
+# What is real here (and what is not): the model architecture and the tokenizer come from the
+# local SmolLM2-135M directory; the WEIGHTS ARE RANDOMLY INITIALISED (nanotron never loads the
+# pretrained tensors) and the corpus is a DETERMINISTIC SYNTHETIC one built by
+# examples/npu/make_real_corpus.py from an embedded word list.  This config validates the
+# TRAINING PATH (CLM dataset path, optimizer, scheduler, serializer, coverage), not model
+# quality.
+#
+# This is the config that separates "the NPU path can run a toy shape" from "the NPU path can
+# actually train a model".  Everything else under examples/npu/ uses a 2-layer / hidden-256
+# toy model on the dummy infinite data generator; this one uses the real
+# SmolLM2-135M architecture (30 layers, hidden 576, 9/3 GQA heads, vocab 49152) and an
+# on-disk corpus produced by examples/npu/make_real_corpus.py.
+#
+# ---------------------------------------------------------------------------
+# Architecture -- mirrored 1:1 from the local weights' config.json
+# ---------------------------------------------------------------------------
+#   ${NANOTRON_NPU_WEIGHTS_DIR}/SmolLM2-135M/config.json
+#     hidden_size 576 | intermediate_size 1536 | num_hidden_layers 30
+#     num_attention_heads 9 | num_key_value_heads 3 (GQA)
+#     vocab_size 49152 | rms_norm_eps 1e-05 | rope_theta 100000
+#     tie_word_embeddings true | is_llama_config true | attention_bias false
+#     max_position_embeddings 8192 | bos_token_id = eos_token_id = 0
+#     initializer_range 0.041666666666666664
+#   `_attn_implementation: flash_attention_2` -> the NPU varlen kv-packed shim.
+#   The tokenizer is the real SmolLM2 tokenizer (`len == vocab_size == 49152`), so
+#   run_train.py's `tokenizer.vocab_size <= model_config.vocab_size` assertion holds exactly.
+#   NOTE: this tokenizer is read from a local directory, NOT from the HF cache -- that is why
+#   the other examples/npu/*.yaml are pinned to `gpt2` and this one is not.
+#
+# ---------------------------------------------------------------------------
+# Step budget (the number this file has to justify)
+# ---------------------------------------------------------------------------
+#   train_steps = 200, micro_batch_size = 4, batch_accumulation_per_replica = 2, dp = 1
+#     -> global_batch_size = 4 * 2 * 1 = 8 samples
+#     -> global_batch_size_in_tokens = 8 * 512 = 4096 tokens/step
+#     -> total budget = 200 * 4096 = 819,200 tokens (~0.82 M)
+#   Why 200:
+#     * it is long enough to show a real loss curve: 20 warmup steps + 180 cosine-decay steps,
+#       so the LR schedule actually exercises warmup -> peak -> decay instead of stopping inside
+#       warmup (the 2-30 step smoke configs never leave warmup);
+#     * it writes 4 checkpoints (checkpoint_interval 50) + the final state, which exercises the
+#       NPU serializer path more than a single end-of-run save;
+#     * it stays a single-card, single-process run: 0.82 M tokens on one 910B3 is minutes, not
+#       hours, and 819,200 tokens is < 1% of a real pretraining run -- this is a *real* run,
+#       not a *long* run;
+#     * the corpus stays tiny: make_real_corpus.py sizes it to
+#       (200 * 8 + 1 + 8) * 512 + 1 = 823,809 tokens, i.e. a few MB of JSONL.
+#
+# ---------------------------------------------------------------------------
+# Placeholders (rendered by nanotron.npu.entry, NOT by yaml)
+# ---------------------------------------------------------------------------
+#   YAML is loaded with SafeLoader, so there is NO environment expansion in this file: the
+#   dollar-brace tokens below are literal strings until `nanotron.npu.entry` renders the
+#   config into a temp file OUTSIDE the repository and substitutes them from the environment
+#   (failing fast when a variable is unset).
+#   The three variables are:
+#     NANOTRON_NPU_CKPT_ROOT     -> root for checkpoints (this file: <root>/r1_smollm2_real)
+#     NANOTRON_NPU_CORPUS_DIR    -> directory holding the generated train.jsonl
+#     NANOTRON_NPU_WEIGHTS_DIR   -> directory holding the local SmolLM2-135M weights
+#                                   (tokenizer_name_or_path = <dir>/SmolLM2-135M)
+#   All three must be exported before launching; examples/npu/r1_smollm2_real.sh does that
+#   (and fail-fasts when the weights directory does not exist).
+#   NOTE: the renderer scans the RAW FILE TEXT, comments included, so EVERY dollar-brace
+#   token in this file -- the one in the Architecture comment above included -- is a real
+#   environment reference that is substituted (and fail-fasts on an unset variable).  No
+#   host-absolute path may appear anywhere in this file.
+#
+# ---------------------------------------------------------------------------
+# Launch
+# ---------------------------------------------------------------------------
+#   NANOTRON_DEVICE=npu python -m torch.distributed.run --nproc_per_node=1 \
+#       --master-addr 127.0.0.1 --master-port <free port> \
+#       -m nanotron.npu.entry --config-file examples/npu/r1_smollm2_real.yaml
+#   (a bare `import nanotron` does NOT activate NPU support -- upstream behaviour)
+#
+# ---------------------------------------------------------------------------
+# zero_stage: 0 -- mandatory, not a preference
+# ---------------------------------------------------------------------------
+#   `zero_stage >= 1` together with `accumulate_grad_in_fp32: true` makes helpers.py register
+#   the fp32 DDP comm hook with `reduce_scatter=True`, and upstream
+#   `src/nanotron/optim/gradient_accumulator.py` raises `NotImplementedError` unconditionally
+#   for that branch.  Both files are public and no `src/nanotron/npu/**` patch touches them,
+#   so the only legal resolution is an upstream-supported combination.  See
+#   examples/npu/v4_qwen2_moe.yaml for the full note.
+#
+# ---------------------------------------------------------------------------
+# KNOWN UPSTREAM BREAKAGE on the real-dataset path -- compensated NPU-side
+# (see src/nanotron/npu/patches/data.py, P59/P60/P61 notes)
+# ---------------------------------------------------------------------------
+#   Three upstream defects in PUBLIC files (outside the scope of `examples/npu/**`, so this
+#   config cannot fix them) block the real-dataset path on EVERY backend.  All three are
+#   compensated by NPU-side registry entries, which is why this config runs with
+#   `NANOTRON_DEVICE=npu` and nothing else -- no out-of-repo shim of any kind:
+#     1. `nanotron.data.processing.clm_process` calls `tokenizer.batch_encode_plus(...)` at
+#        `src/nanotron/data/processing.py:65`, and the pinned `transformers==5.12.0` has
+#        REMOVED `batch_encode_plus` from `PreTrainedTokenizerBase` (verified: `hasattr(tok,
+#        "batch_encode_plus") is False` on the real SmolLM2 tokenizer)  ->  **P59** (REPL);
+#     2. `run_train.py:170` passes `consumed_train_samples_stage=` while
+#        `src/nanotron/data/dataloader.py:276` declares `consumed_train_samples`  ->  **P60**
+#        (WRAP-COERCE, kwarg alias);
+#     3. `src/nanotron/trainer.py:576` calls `dataset.get_consumption_stats()` without the
+#        `hasattr` guard its neighbour at `:565` has, and only `BlendableDataset` implements
+#        it  ->  **P61** (WRAP, attaches an empty same-shape stand-in).
+#   The compensation is NPU-only on purpose: a CUDA/CPU process keeps the upstream bugs.
+#   `examples/npu/r1_smollm2_real.sh` runs a fail-fast preflight on the applier-level truth
+#   `nanotron.npu.patches.data.is_applied("P59")` before a card is burned.
+checkpoints:
+  checkpoint_interval: 50
+  checkpoints_path: ${NANOTRON_NPU_CKPT_ROOT}/r1_smollm2_real
+  checkpoints_path_is_shared_file_system: false
+  load_lr_scheduler: true
+  load_optimizer: true
+  resume_checkpoint_path: null
+  save_final_state: true
+  save_initial_state: false
+data_stages:
+- data:
+    dataset:
+      hf_dataset_or_datasets: ${NANOTRON_NPU_CORPUS_DIR}
+      hf_dataset_splits: train
+      dataset_processing_num_proc_per_process: 1
+      dataset_overwrite_cache: true
+      text_column_name: text
+    num_loading_workers: 1
+    seed: 42
+  name: stage_0
+  sequence_length: 512
+  start_training_step: 1
+general:
+  benchmark_csv_path: null
+  consumed_train_samples: null
+  ignore_sanity_checks: true
+  project: npu_adapt
+  run: R1_SmolLM2_135M_real
+  seed: 42
+  step: null
+lighteval: null
+logging:
+  iteration_step_info_interval: 1
+  log_level: info
+  log_level_replica: info
+metrics_logging: null
+model:
+  ddp_bucket_cap_mb: 25
+  dtype: bfloat16
+  init_method:
+    scaling_method: NUM_LAYERS
+    # SmolLM2-135M's own initializer_range (config.json), not the 0.02 used by the toy configs.
+    std: 0.041666666666666664
+  make_vocab_size_divisible_by: 1
+  model_config:
+    _attn_implementation: flash_attention_2
+    attention_bias: false
+    bos_token_id: 0
+    eos_token_id: 0
+    hidden_act: silu
+    hidden_size: 576
+    initializer_range: 0.041666666666666664
+    intermediate_size: 1536
+    is_llama_config: true
+    max_position_embeddings: 8192
+    num_attention_heads: 9
+    num_hidden_layers: 30
+    num_key_value_heads: 3
+    pad_token_id: null
+    pretraining_tp: 1
+    rms_norm_eps: 1.0e-05
+    rope_interleaved: false
+    rope_scaling: null
+    rope_theta: 100000.0
+    tie_word_embeddings: true
+    use_cache: true
+    vocab_size: 49152
+    z_loss_coefficient: 0.0001
+    z_loss_enabled: false
+optimizer:
+  accumulate_grad_in_fp32: true
+  clip_grad: 1.0
+  learning_rate_scheduler:
+    # 1e-4 rather than the toy configs' 3e-4: this is a 135M-parameter model, not a 2-layer
+    # toy, and the run is short enough that an aggressive peak LR only adds noise.
+    learning_rate: 0.0001
+    lr_decay_starting_step: null
+    lr_decay_steps: 180
+    lr_decay_style: cosine
+    lr_warmup_steps: 20
+    lr_warmup_style: linear
+    min_decay_lr: 1.0e-05
+  optimizer_factory:
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    name: adamW
+    torch_adam_is_fused: true
+  weight_decay: 0.01
+  weight_decay_exclude_named_params: []
+  zero_stage: 0
+parallelism:
+  context_parallel_size: 1
+  dp: 1
+  expert_parallel_size: 1
+  pp: 1
+  pp_engine: 1f1b
+  recompute_layer: false
+  tp: 1
+  tp_linear_async_communication: false
+  tp_mode: ALL_REDUCE
+  tp_recompute_allgather: true
+profiler: null
+s3_upload: null
+tokenizer:
+  tokenizer_max_length: null
+  tokenizer_name_or_path: ${NANOTRON_NPU_WEIGHTS_DIR}/SmolLM2-135M
+  tokenizer_revision: null
+tokens:
+  batch_accumulation_per_replica: 2
+  limit_test_batches: 0
+  limit_val_batches: 0
+  micro_batch_size: 4
+  sequence_length: 512
+  train_steps: 200
+  val_check_interval: -1

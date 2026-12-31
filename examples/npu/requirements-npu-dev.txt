@@ -1,0 +1,14 @@
+# examples/npu/requirements-npu-dev.txt -- DEVELOPMENT-ONLY tools for the Ascend NPU work.
+#
+# These packages are NOT part of the runtime environment:
+#   * the runtime venv is defined by the 73-pin examples/npu/requirements-npu.txt and its
+#     self-check count (73 pins) must stay unchanged; do not add these tools there;
+#   * pre-commit and pylint are development tools only (lint / hook checks).  Install them
+#     from the mirror / wheelhouse:
+#       python -m pip install -r examples/npu/requirements-npu-dev.txt
+#     or equivalently `pip install pre-commit pylint` from the mirror/wheelhouse;
+#   * versions are intentionally not pinned here (follow the mirror/wheelhouse);
+#   * running pre-commit offline needs the hook repository cache (~/.cache/pre-commit) or
+#     network access.
+pre-commit
+pylint
