@@ -35,12 +35,16 @@ class _ShardedCrossEntropy(torch.autograd.Function):
         sharded_logits,  # (*, sharded_hidden_size)
         target,  # (*)
         group: dist.ProcessGroup,
+        dtype: torch.dtype,
     ):
+        ctx.input_dtype = sharded_logits.dtype
+        # Own the working storage so normalization cannot modify the caller's logits.
+        sharded_logits = sharded_logits.to(dtype=dtype or ctx.input_dtype, copy=True)
         # Maximum value along last dimension across all GPUs.
         logits_max = torch.max(sharded_logits, dim=-1)[0]
         dist.all_reduce(logits_max, op=dist.ReduceOp.MAX, group=group)
         # Subtract the maximum value.
-        sharded_logits = sharded_logits - logits_max.unsqueeze(dim=-1)
+        sharded_logits.sub_(logits_max.unsqueeze(dim=-1))
 
         # Get the shard's indices
         sharded_hidden_size = sharded_logits.shape[-1]
@@ -91,20 +95,21 @@ class _ShardedCrossEntropy(torch.autograd.Function):
         # Retrieve tensors from the forward path.
         softmax, target_mask, masked_target_1d = ctx.saved_tensors
 
-        # All the inputs have softmax as their gradient.
-        grad_input = softmax
-        # For simplicity, work with the 2D gradient.
-        sharded_hidden_size = softmax.size()[-1]
-        grad_2d = grad_input.view(-1, sharded_hidden_size)
+        # Retained graphs reuse the saved probabilities. Write directly to the
+        # input dtype instead of cloning the full FP32 softmax before scaling.
+        scale = grad_output.unsqueeze(-1)
+        if torch.is_grad_enabled():
+            grad_input = (softmax * scale).to(ctx.input_dtype)
+        else:
+            grad_input = torch.empty_like(softmax, dtype=ctx.input_dtype)
+            torch.mul(softmax, scale, out=grad_input)
 
-        # Add the gradient from matching classes.
-        arange_1d = torch.arange(start=0, end=grad_2d.size()[0], device=grad_2d.device)
-        grad_2d[arange_1d, masked_target_1d] -= 1.0 - target_mask.view(-1).float()
-
-        # Finally elementwise multiplication with the output gradients.
-        grad_input.mul_(grad_output.unsqueeze(dim=-1))
-
-        return grad_input, None, None
+        # Correct the target class in compute precision before rounding.
+        index = masked_target_1d.long().view_as(target_mask).unsqueeze(-1)
+        selected = softmax.gather(-1, index)
+        selected.sub_((~target_mask).unsqueeze(-1).to(softmax.dtype))
+        grad_input.scatter_(-1, index, (selected * scale).to(ctx.input_dtype))
+        return grad_input, None, None, None
 
 
 class _ShardedCrossEntropyWithZLoss(torch.autograd.Function):
@@ -225,13 +230,12 @@ def sharded_cross_entropy(
     z_loss_coef: float = 0.0,
 ):
     """Helper function for the cross entropy."""
-    if dtype is not None:
-        # Cast input to specific dtype.
-        sharded_logits = sharded_logits.to(dtype=dtype)
     if z_loss_coef > 0.0:
+        if dtype is not None:
+            sharded_logits = sharded_logits.to(dtype=dtype)
         return _ShardedCrossEntropyWithZLoss.apply(sharded_logits, target, group, z_loss_coef)
     else:
-        return _ShardedCrossEntropy.apply(sharded_logits, target, group)
+        return _ShardedCrossEntropy.apply(sharded_logits, target, group, dtype)
 
 
 class _ColumnLinearAsyncCommunication(torch.autograd.Function):
