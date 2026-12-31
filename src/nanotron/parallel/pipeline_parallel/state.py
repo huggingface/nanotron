@@ -199,6 +199,7 @@ class PipelineTrainBatchState(PipelineBatchState):
 
 @dataclasses.dataclass
 class PipelineEvalBatchState(PipelineBatchState):
+    nb_forwards: int = 0
     microbatches_activations_to_send = collections.deque()
     microbatches_activations_to_recv = collections.deque()
     activations_buffer = collections.deque()
