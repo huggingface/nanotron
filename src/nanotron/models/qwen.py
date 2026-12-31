@@ -884,6 +884,12 @@ class LossWithZLoss(Loss):
         label_ids: torch.Tensor,  # [batch_size, seq_length]
         label_mask: torch.Tensor,  # [batch_size, seq_length]
     ) -> Dict[str, torch.Tensor]:
+        if self.z_loss_coef == 0:
+            # With zero regularization sharded_cross_entropy returns only the token losses.
+            result = super().forward(sharded_logits, label_ids, label_mask)
+            result["z_loss"] = result["loss"].new_zeros(())
+            return result
+
         sharded_logits = sharded_logits.view(label_ids.shape[0], label_ids.shape[1], -1)
         loss, z_loss = sharded_cross_entropy(
             sharded_logits, label_ids.contiguous(), group=self.tp_pg, dtype=torch.float, z_loss_coef=self.z_loss_coef
