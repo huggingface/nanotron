@@ -50,7 +50,9 @@ class BlendableDataset(torch.utils.data.Dataset):
         seed: int,
         consumed_tokens_per_dataset_folder: Optional[Dict[str, int]] = None,
         offsets_in_samples: Optional[Dict[str, int]] = None,
+        repeat_datasets: bool = False,
     ):
+        self.repeat_datasets = repeat_datasets
         self.datasets = datasets
         num_datasets = len(datasets)
         assert num_datasets == len(weights)
@@ -141,9 +143,12 @@ class BlendableDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, idx):
         dataset_idx = self.dataset_index[idx]
-        sample_idx = self.dataset_sample_index[idx]
-
-        return self.datasets[dataset_idx][sample_idx + self.offsets_in_samples[dataset_idx]] # TODO: is it okay to not respect dataset_sample_index? Since it's sequential it's okay for now
+        dataset = self.datasets[dataset_idx]
+        sample_idx = self.dataset_sample_index[idx] + self.offsets_in_samples[dataset_idx]
+        if self.repeat_datasets:
+            # Repeat within this folder after accounting for earlier stages.
+            sample_idx %= len(dataset)
+        return dataset[sample_idx]
 
     # @property
     # def last_file_idx(self):
