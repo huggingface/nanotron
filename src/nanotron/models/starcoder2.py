@@ -650,7 +650,7 @@ class CausalSelfMQA(nn.Module, AttachableStore):
         self.maybe_rotary = (
             StarcoderRotaryEmbedding(head_dim=self.d_qk, base=config.rope_theta)
             if config.use_rotary_embeddings
-            else lambda q, k, t: (q, k)
+            else lambda q, k, past_key_values_length: (q, k)
         )
 
         self.o = TensorParallelRowLinear(
@@ -913,7 +913,7 @@ class CausalSelfGQA(nn.Module, AttachableStore):
         self.maybe_rotary = (
             StarcoderRotaryEmbedding(head_dim=self.head_dim, base=config.rope_theta)
             if config.use_rotary_embeddings
-            else lambda q, k, t: (q, k)
+            else lambda q, k, past_key_values_length: (q, k)
         )
 
         self.num_kv_heads = config.num_kv_heads if (not config.multi_query) else 1
