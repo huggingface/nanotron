@@ -1,0 +1,173 @@
+# v7_qwen2_moe_single_card.yaml -- V7 Qwen2-MoE, 1 card (EP=1, world size 1)
+#
+# Why this file exists
+# --------------------
+# `v4_qwen2_moe.yaml` is the ONLY MoE config in this directory and it is `dp: 2` + `tp: 2`
+# (world size 4), so `nanotron.npu.bootstrap.require_single_card()` aborts it before
+# `install()` (single-card-only release).  The two single-card Qwen2 configs
+# (`v1_qwen2.yaml` / `a6_f19.yaml`) are **dense** (`moe_config: null`), so before this file
+# "single-card Qwen2-MoE" had **no runnable artefact at all**.  This config is that artefact:
+# a real MoE model (`moe_config` enabled) whose world size is exactly 1.
+#
+# NPU training-only config (P1 / W23).  Constraints baked into this file:
+#   * **world size == 1**: dp * tp * pp * context_parallel_size * expert_parallel_size
+#     = 1 * 1 * 1 * 1 * 1 = 1  (`npu_probe.sh::npu_yaml_world_size` derives nproc from the yaml).
+#   * `tp_mode: ALL_REDUCE` + `tp_linear_async_communication: false`: the single-card path has
+#     never run the `REDUCE_SCATTER` + async-communication combination (that is `v4`'s
+#     multi-card shape); with tp=1 there is nothing to reduce anyway.
+#   * **`log_attn_probs: false` is mandatory**: `Qwen2Config` defaults it to `True`, and
+#     `nanotron.npu.kernels.attention` raises `NotImplementedError` for a truthy
+#     `return_attn_probs` (flash-attn `flash_attn_varlen_kvpacked_func` call site in
+#     `models/qwen.py` passes `return_attn_probs=self.log_attn_probs`).
+#   * `expert_parallel_size: 1` (EP>1 is NOT supported / NOT verified on NPU).
+#   * tokenizer_name_or_path must resolve OFFLINE from this host's HF cache -> "gpt2"
+#     (vocab_size=50257, bos/eos=50256); see examples/npu/README.md "tokenizer" section.
+#   * checkpoints_path points OUTSIDE the repository (an env placeholder rendered by
+#     nanotron.npu.entry into a temp config OUTSIDE the repo; SafeLoader does no env
+#     expansion).  The variable must be exported by the caller, otherwise entry fail-fasts.
+#   * data.dataset: null -> dummy infinite data generator (no dataset on disk).
+#   * train_steps is a small smoke-friendly value (30), checkpoint_interval 10.
+#   * MoE scale is deliberately tiny (hidden 128 / 2 layers / 4 experts / top_k 2) so that
+#     30 steps finish quickly on ONE card; it validates the *training path*, not model
+#     quality.  `enable_shared_expert: false` keeps the first single-card MoE run on the
+#     routed-expert path only (the shared-expert branch is exercised by `v4_qwen2_moe.yaml`).
+#   * **zero_stage: 0** + `accumulate_grad_in_fp32: true`: `zero_stage >= 1` with fp32
+#     accumulation hits an unconditional upstream `NotImplementedError`
+#     (`src/nanotron/optim/gradient_accumulator.py:354-355`, device-independent); see
+#     examples/npu/README.md and docs/ascend_npu_training.md section 6.
+#   * MUST be launched through the NPU entry point with an explicit env var:
+#       NANOTRON_DEVICE=npu torchrun --nproc_per_node=1 --master-addr 127.0.0.1 \
+#           --master-port <free port> -m nanotron.npu.entry \
+#           --config-file examples/npu/v7_qwen2_moe_single_card.yaml
+#     (or: `bash examples/npu/run_config.sh examples/npu/v7_qwen2_moe_single_card.yaml`,
+#     which probes cards / port / world size itself).  A bare `import nanotron` does NOT
+#     activate NPU support (upstream behaviour).
+checkpoints:
+  checkpoint_interval: 10
+  checkpoints_path: ${NANOTRON_NPU_CKPT_ROOT}/v7_qwen2_moe_single_card
+  checkpoints_path_is_shared_file_system: false
+  load_lr_scheduler: true
+  load_optimizer: true
+  resume_checkpoint_path: null
+  save_final_state: true
+  save_initial_state: false
+data_stages:
+- data:
+    dataset: null
+    num_loading_workers: 1
+    seed: 42
+  name: stage_0
+  sequence_length: 512
+  start_training_step: 1
+general:
+  benchmark_csv_path: null
+  consumed_train_samples: null
+  ignore_sanity_checks: true
+  project: npu_adapt
+  run: V7_qwen2_moe_single_card
+  seed: 42
+  step: null
+lighteval: null
+logging:
+  iteration_step_info_interval: 1
+  log_level: info
+  log_level_replica: info
+metrics_logging: null
+model:
+  ddp_bucket_cap_mb: 25
+  dtype: bfloat16
+  init_method:
+    scaling_method: NUM_LAYERS
+    std: 0.02
+  make_vocab_size_divisible_by: 1
+  model_config:
+    _attn_implementation: flash_attention_2
+    _fused_rms_norm: true
+    _fused_rotary_emb: true
+    _use_doc_masking: false
+    _use_qkv_packed: true
+    attention_bias: false
+    bos_token_id: 50256
+    eos_token_id: 50256
+    flex_attention_mask: null
+    hidden_act: silu
+    hidden_size: 128
+    initializer_range: 0.02
+    intermediate_size: 256
+    is_qwen2_config: true
+    log_attn_probs: false
+    max_position_embeddings: 512
+    moe_config:
+      enable_shared_expert: false
+      layers:
+      - 0
+      - 1
+      moe_intermediate_size: 64
+      num_experts: 4
+      router_aux_loss_coef: 0.01
+      shared_expert_intermediate_size: 256
+      token_dispatcher_type: allgather
+      top_k: 2
+    no_rope_layer: null
+    num_attention_heads: 4
+    num_hidden_layers: 2
+    num_key_value_heads: 2
+    pad_token_id: null
+    pretraining_tp: 1
+    ring_attn_heads_k_stride: null
+    rms_norm_eps: 1.0e-05
+    rope_interleaved: false
+    rope_scaling: null
+    rope_seq_len_interpolation_factor: null
+    rope_theta: 10000.0
+    sliding_window_size: null
+    tie_word_embeddings: true
+    use_cache: true
+    vocab_size: 50257
+    z_loss_coefficient: 0.0001
+    z_loss_enabled: false
+optimizer:
+  accumulate_grad_in_fp32: true
+  clip_grad: 1.0
+  learning_rate_scheduler:
+    learning_rate: 0.0003
+    lr_decay_starting_step: null
+    lr_decay_steps: 28
+    lr_decay_style: cosine
+    lr_warmup_steps: 2
+    lr_warmup_style: linear
+    min_decay_lr: 1.0e-05
+  optimizer_factory:
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    name: adamW
+    torch_adam_is_fused: true
+  weight_decay: 0.01
+  weight_decay_exclude_named_params: []
+  zero_stage: 0
+parallelism:
+  context_parallel_size: 1
+  dp: 1
+  expert_parallel_size: 1
+  pp: 1
+  pp_engine: 1f1b
+  recompute_layer: false
+  tp: 1
+  tp_linear_async_communication: false
+  tp_mode: ALL_REDUCE
+  tp_recompute_allgather: true
+profiler: null
+s3_upload: null
+tokenizer:
+  tokenizer_max_length: null
+  tokenizer_name_or_path: gpt2
+  tokenizer_revision: null
+tokens:
+  batch_accumulation_per_replica: 1
+  limit_test_batches: 0
+  limit_val_batches: 0
+  micro_batch_size: 1
+  sequence_length: 512
+  train_steps: 30
+  val_check_interval: -1

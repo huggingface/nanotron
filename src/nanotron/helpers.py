@@ -23,6 +23,7 @@ from nanotron.config import Config, DatasetStageArgs, LRSchedulerArgs, Optimizer
 from nanotron.distributed import ProcessGroup
 from nanotron.logging import LogItem, human_format, log_rank
 from nanotron.models.base import NanotronModel
+from nanotron.npu.opt_in import is_npu_opt_in
 from nanotron.optim.base import BaseOptimizer, Optimizer
 from nanotron.optim.gradient_accumulator import (
     FP32GradBucketManager,
@@ -166,8 +167,18 @@ def lr_scheduler_builder(optimizer: Optimizer, lr_scheduler_args: LRSchedulerArg
 
     # NOTE: get learning rate scheduler for each param group
     lr_lambdas = []
+    # NPU opt-in only (predicate: `nanotron.npu.opt_in.is_npu_opt_in`): when resuming,
+    # `load_optimizer` runs before this builder and may overwrite `param_group["lr"]` with the
+    # checkpoint-restored current lr; anchor on the configured lr stored in `initial_lr`
+    # instead. Non-NPU processes (NANOTRON_DEVICE unset / "cuda" / ...) keep the upstream
+    # behaviour of anchoring on `param_group["lr"]`.
     for param_group in optimizer.get_base_optimizer().param_groups:
-        lr_lambdas.append(get_lr_lambda_for_param_group(lr=param_group["lr"]))
+        if is_npu_opt_in():
+            # Anchor on the configured lr, not a checkpoint-restored current lr (load_optimizer runs first).
+            initial_lr = param_group.get("initial_lr", param_group["lr"])
+        else:
+            initial_lr = param_group["lr"]
+        lr_lambdas.append(get_lr_lambda_for_param_group(lr=initial_lr))
 
     assert len(lr_lambdas) == len(
         optimizer.get_base_optimizer().param_groups
@@ -312,6 +323,7 @@ def merge_named_param_groups(
 
     return named_param_groups
 
+
 def init_optimizer_and_grad_accumulator(
     parametrization_method: ParametrizationMethod,
     model: Union[nn.Module, DistributedDataParallel],
@@ -451,7 +463,7 @@ def init_optimizer_and_grad_accumulator(
                     id(param): param.get_tied_info().get_full_name_from_module_id_to_prefix(
                         module_id_to_prefix=module_id_to_prefix
                     )
-                    if param.is_tied # a tied param exists only once physically in memory
+                    if param.is_tied  # a tied param exists only once physically in memory
                     else name
                     for name, param in unwrapped_model.named_parameters()
                 },

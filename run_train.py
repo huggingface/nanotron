@@ -8,9 +8,15 @@ torchrun --nproc_per_node=8 run_train.py --config-file examples/config_tiny_llam
 ```
 """
 import argparse
+import os
 import time
 from pprint import pformat
 from typing import Dict, Optional, cast
+
+if os.environ.get("NANOTRON_DEVICE", "").strip().lower() == "npu":
+    from nanotron.npu.entry import activate_for_training
+
+    activate_for_training()
 
 import nanotron.distributed as dist
 from nanotron import logging
@@ -96,6 +102,7 @@ def get_dataloader_from_data_stage(
                 trainer.model_config, Qwen2Config
             ),  # Simulate packed sequences to test SFT or inference
             cp_pg=trainer.parallel_context.cp_pg,
+            consumed_train_samples=consumed_train_samples_stage,
         )()
 
     # Case 2: HuggingFace datasets
@@ -375,7 +382,7 @@ def get_dataloader(
         last_stages_consumed_tokens_per_dataset_folder = {}
         for stage in trainer.metadata.data_stages[:-1]:
             for folder_path, consumed_tokens in stage.consumed_tokens_per_dataset_folder.items():
-                last_stages_consumed_tokens_per_dataset_folder[folder_path] = last_stages_consumed_tokens_per_dataset_folder.get(folder_path, 0) + consumed_tokens  
+                last_stages_consumed_tokens_per_dataset_folder[folder_path] = last_stages_consumed_tokens_per_dataset_folder.get(folder_path, 0) + consumed_tokens
 
 
 

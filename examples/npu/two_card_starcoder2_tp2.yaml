@@ -1,0 +1,134 @@
+# two_card_starcoder2_tp2.yaml -- two-card NPU config (dp * tp * pp * cp * ep = 2)
+#
+# Derived from v5_starcoder2.yaml; two-card is supported by this release
+# (nanotron.npu.bootstrap.require_single_card allows single-machine world size <= 2).
+# Constraints:
+#   * StarCoder2 config loading requires NPU registry patch P69 (derived
+#     num_key_value_heads property); launch through the NPU entry point so P69 is applied.
+#   * model_config uses ONLY fields defined on Starcoder2Config (dacite strict=True
+#     rejects unknown keys -- no attention_bias / tie_word_embeddings here).
+#   * checkpoints_path uses ${NANOTRON_NPU_CKPT_ROOT} (rendered by nanotron.npu.entry).
+#   * data.dataset: null -> dummy infinite data generator (no dataset on disk).
+#   * train_steps: 30 (smoke-friendly).
+#   * dp=1, tp=2, pp=cp=ep=1 -> world size 2.
+#   * tp=2 uses GQA: multi_query: false + grouped_query: true + num_kv_heads: 2.
+#     Config.__post_init__ asserts num_key_value_heads (2) >= tp (2) and
+#     num_attention_heads (4) % num_key_value_heads (2) == 0 (4/2 = 2 repeats per KV head).
+#     (v5's multi_query: true gives num_key_value_heads = 1 < tp = 2 and would fail.)
+#     grouped_query: true is required because Starcoder2Config.__post_init__ flips
+#     multi_query back to true when both multi_query and grouped_query are false.
+#   * Launch via the NPU entry point:
+#       NANOTRON_DEVICE=npu torchrun --nproc_per_node=2 --master-addr 127.0.0.1 \
+#           --master-port <free port> -m nanotron.npu.entry --config-file examples/npu/two_card_starcoder2_tp2.yaml
+#     A bare `import nanotron` does NOT activate NPU support (upstream behaviour).
+checkpoints:
+  checkpoint_interval: 10
+  checkpoints_path: ${NANOTRON_NPU_CKPT_ROOT}/two_card_starcoder2_tp2
+  checkpoints_path_is_shared_file_system: false
+  load_lr_scheduler: true
+  load_optimizer: true
+  resume_checkpoint_path: null
+  save_final_state: true
+  save_initial_state: false
+data_stages:
+- data:
+    dataset: null
+    num_loading_workers: 1
+    seed: 42
+  name: stage_0
+  sequence_length: 512
+  start_training_step: 1
+general:
+  benchmark_csv_path: null
+  consumed_train_samples: null
+  ignore_sanity_checks: true
+  project: npu_adapt
+  run: two_card_starcoder2_tp2
+  seed: 42
+  step: null
+lighteval: null
+logging:
+  iteration_step_info_interval: 1
+  log_level: info
+  log_level_replica: info
+metrics_logging: null
+model:
+  ddp_bucket_cap_mb: 25
+  dtype: bfloat16
+  init_method:
+    scaling_method: NUM_LAYERS
+    std: 0.02
+  make_vocab_size_divisible_by: 1
+  model_config:
+    _attn_implementation: flash_attention_2
+    activation_function: gelu_pytorch_tanh
+    attention_softmax_in_fp32: true
+    attn_pdrop: 0.1
+    bos_token_id: 50256
+    embd_pdrop: 0.1
+    eos_token_id: 50256
+    global_attn_layers: []
+    grouped_query: true
+    hidden_size: 128
+    initializer_range: 0.02
+    intermediate_size: 256
+    is_starcoder2_config: true
+    layer_norm_epsilon: 1.0e-05
+    max_position_embeddings: 512
+    multi_query: false
+    num_attention_heads: 4
+    num_hidden_layers: 2
+    num_kv_heads: 2
+    resid_pdrop: 0.1
+    rope_theta: 10000
+    scale_attention_softmax_in_fp32: true
+    scale_attn_weights: true
+    sliding_window_size: null
+    use_position_embeddings: false
+    use_rotary_embeddings: true
+    vocab_size: 50257
+optimizer:
+  accumulate_grad_in_fp32: true
+  clip_grad: 1.0
+  learning_rate_scheduler:
+    learning_rate: 0.0003
+    lr_decay_starting_step: null
+    lr_decay_steps: 28
+    lr_decay_style: cosine
+    lr_warmup_steps: 2
+    lr_warmup_style: linear
+    min_decay_lr: 1.0e-05
+  optimizer_factory:
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    name: adamW
+    torch_adam_is_fused: true
+  weight_decay: 0.01
+  weight_decay_exclude_named_params: []
+  zero_stage: 0
+parallelism:
+  context_parallel_size: 1
+  dp: 1
+  expert_parallel_size: 1
+  pp: 1
+  pp_engine: 1f1b
+  recompute_layer: false
+  tp: 2
+  tp_linear_async_communication: false
+  tp_mode: ALL_REDUCE
+  tp_recompute_allgather: true
+profiler: null
+s3_upload: null
+tokenizer:
+  tokenizer_max_length: null
+  tokenizer_name_or_path: gpt2
+  tokenizer_revision: null
+tokens:
+  batch_accumulation_per_replica: 1
+  limit_test_batches: 0
+  limit_val_batches: 0
+  micro_batch_size: 1
+  sequence_length: 512
+  train_steps: 30
+  val_check_interval: -1

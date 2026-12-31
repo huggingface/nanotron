@@ -12,6 +12,12 @@ import argparse
 import os
 from pathlib import Path
 
+# NPU opt-in (NANOTRON_DEVICE=npu): inline check keeps this hook before any nanotron/torch import.
+if os.environ.get("NANOTRON_DEVICE", "").strip().lower() == "npu":
+    from nanotron.npu.generate_entry import activate_for_generation
+
+    activate_for_generation()
+
 import torch
 from nanotron import distributed as dist
 from nanotron import logging

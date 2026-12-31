@@ -1,0 +1,172 @@
+# examples/npu/requirements-npu.txt -- FROZEN pin list for the Ascend NPU training venv.
+#
+# ---------------------------------------------------------------------------
+# Header (read this before touching a single pin)
+# ---------------------------------------------------------------------------
+# 1. THESE PINS ARE THE SOURCE OF TRUTH.  They are **never regenerated from a venv**: a venv
+#    is a *consumer* of this file, not a producer.  Do not `pip freeze >` this file, do not
+#    "refresh" it from whatever happens to be installed, and do not loosen a pin to make an
+#    install succeed.  If a pin is wrong, fix it here deliberately and re-run
+#    examples/npu/selfcheck_env.py.
+#
+#    PROVENANCE -- the pins are **derived from**, NOT a verbatim copy of, the out-of-repo lock
+#    file `env/constraints.txt` kept next to the NPU run reports.  The deliberate deviations
+#    are:
+#      * `env/constraints.txt` is a `pip freeze` of this host's **system** interpreter -- it is
+#        NOT the constraints file of a venv, and in particular NOT of the (deleted)
+#        `nanotron-npu-clean` environment.  It carries `triton==3.5.0` and
+#        `triton-ascend==3.2.1` as **active** pins; both are kept here as commented-out records
+#        only (header 3).  That is the single largest intentional deviation from that file.
+#      * the "undeclared-by-pyproject" section adds packages `env/constraints.txt` does not
+#        carry but the NPU training import chain / the `triton_ascend` hard pins require.
+#      * the "transformers / huggingface_hub CLI + HTTP" section pins the measured values of
+#        the verified environment where the wheelhouse would otherwise default to newer ones.
+#      * the "transitive closure" section pins dependencies that no line above names, so that
+#        an online re-resolution cannot silently drift away from the verified environment.
+#    Every version below exists as a wheel in the full wheelhouse AND is the version installed
+#    in the verified venv; `selfcheck_env.py` check 6 asserts exactly that, pin by pin.
+#
+# 2. THE 36-39 CANN DISTRIBUTIONS ARE DELIBERATELY **NOT** PINNED HERE.
+#    They are shipped by the host CANN toolkit and reach the interpreter through
+#    the host `PYTHONPATH` / `LD_LIBRARY_PATH` (39 distinct dist-info
+#    directories measured on this host under
+#    `<ASCEND_HOME_PATH>/python/site-packages` and
+#    `<ascend-toolkit>/latest/python/site-packages`).
+#    examples/npu/setup_env.sh exports those 4 + 4 entries explicitly.  Pinning
+#    them in a requirements file would be a lie: they are not installable from a
+#    wheelhouse and they must stay in lock-step with the driver.
+#
+# 3. `triton` MUST **NOT** BE INSTALLED.  `triton_ascend==3.2.1` ships its own
+#    `triton/` package (it owns `triton/__init__.py`, `triton/_C/*`,
+#    `triton/backends/ascend/*`, ...) and is the only Ascend-capable Triton.
+#    Installing upstream `triton` on top of it would hand `triton/__init__.py`
+#    to a build that has no Ascend backend.  `triton_ascend` declares
+#    `Requires-Dist: triton==3.5.0`, which is exactly why setup_env.sh installs
+#    it with `--no-deps`; and because `triton_ascend` and `triton` co-own files,
+#    neither package may EVER be `pip uninstall`ed from a live venv (uninstalling
+#    one deletes files the other still needs).  Both pins are therefore kept
+#    below as **commented-out** records of the verified stack, never as install
+#    lines.
+#
+# 4. torch / torch_npu are installed from the local wheelhouse as path wheels
+#    with `--no-deps` (see setup_env.sh) so that pip can never wander off to a
+#    non-`+cpu` build.  The two explicit pins at the bottom of this file exist so
+#    that selfcheck_env.py can assert the installed versions.
+#
+# Install (see examples/npu/setup_env.sh -- do not run this by hand):
+#   pip install --no-index --find-links "$WH" --find-links "$WH2" -r examples/npu/requirements-npu.txt
+# ---------------------------------------------------------------------------
+
+# --- promoted from constraints.txt (its lines 10-55) -------------------------
+attrs==24.2.0
+certifi==2026.10.18
+charset-normalizer==3.5.2
+dacite==1.9.3
+datasets==2.19.0
+dill==0.3.8
+execnet==2.1.2
+filelock==4.2.4
+fsspec==2024.3.1
+frozenlist==1.8.0
+huggingface_hub==1.33.0
+idna==3.20
+iniconfig==2.3.1
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+mpmath==1.3.0
+multidict==7.2.1
+multiprocess==0.70.16
+networkx==3.7
+numpy==1.26.4
+packaging==26.3
+pandas==3.0.6
+pluggy==1.7.0
+propcache==0.5.4
+pyarrow==15.0.2
+pytest==8.3.2
+pytest-xdist==3.6.1
+python-dateutil==4.0.0
+PyYAML==6.0.3
+regex==2026.11.9
+requests==2.34.2
+safetensors==0.8.0
+setuptools==84.2.1
+six==1.17.0
+sympy==1.14.0
+tokenizers==0.22.2
+torchtyping==0.1.5
+tqdm==4.70.1
+transformers==5.12.0
+typeguard==2.13.3
+typing_extensions==4.16.0
+urllib3==2.8.0
+xxhash==4.1.0
+yarl==1.25.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+
+# --- undeclared-by-pyproject but on the NPU training import chain ------------
+# einops : src/nanotron/nn/rotary.py top-level import (models.qwen import fails without it)
+# psutil : src/nanotron/trainer.py top-level import (nanotron.trainer import fails without it)
+# decorator / scipy / pybind11 : triton_ascend hard pins
+einops==0.8.2
+psutil==6.0.0
+decorator==5.1.1
+scipy==1.13.1
+pybind11==3.1.0
+
+# --- triton: RECORD ONLY, NEVER INSTALLED (see header 3) ---------------------
+# triton==3.5.0
+#   ^ upstream Triton: MUST NOT be installed.  `triton_ascend` declares
+#     `Requires-Dist: triton==3.5.0`; setup_env.sh installs triton_ascend with
+#     `--no-deps` precisely so this is never pulled in.  A venv that already has
+#     it must NOT be `pip uninstall`ed (co-owned files).
+# triton-ascend==3.2.1
+#   ^ installed separately by setup_env.sh as
+#     `pip install --no-index --no-deps --find-links "$WH" triton_ascend==3.2.1`
+#     (an active pin here would make the `-r` install resolve its deps and drag
+#     `triton==3.5.0` in, which header 3 forbids).  selfcheck_env.py asserts
+#     `importlib.metadata.version("triton_ascend") == "3.2.1"` and
+#     `triton.__version__ == "3.2.0"` (triton_ascend's own `triton/__init__.py`).
+
+# --- transformers / huggingface_hub CLI + HTTP transitive deps --------------
+# The wheelhouse defaults to newer versions; these are pinned to the measured
+# values of the verified environment so the closure drifts by zero.
+annotated-doc==0.0.6
+hf-xet==1.8.0
+httpx==0.28.1
+markdown-it-py==4.3.0
+
+# --- transitive closure (from the VERIFIED environment; stops online re-resolution drift) ---
+# None of these 16 distributions is named by any line above: they are pulled in as *unpinned*
+# dependencies of `typer` / `rich` / `httpx` / `pydantic` / `datasets` / `pandas` /
+# `transformers`.  Left unpinned, a re-resolution that is allowed to reach an index silently
+# upgrades them; measured drift against the verified environment was 5 packages
+# (`typer 0.30.1` vs `0.29.1`, `pydantic 2.14.4` vs `2.14.3`, `pydantic-core 2.50.5` vs
+# `2.50.4`, `pygments 2.21.1` vs `2.21.0`, `annotated-types 0.9.0` vs `0.8.0`).
+# Pinning them to the versions the verified venv actually runs makes the closure reproducible
+# from the wheelhouse alone -- and it makes setup_env.sh's offline `--dry-run` precheck a real
+# gate instead of a formality.
+# Versions = measured from the verified venv AND present as wheels in the full wheelhouse.
+# `triton` / `triton-ascend` stay commented out below (header 3) and are deliberately NOT part
+# of this section.
+aiohappyeyeballs==2.7.1
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+h11==0.16.0
+httpcore==1.0.9
+mdurl==0.1.2
+pyarrow-hotfix==0.7
+pydantic==2.14.3
+pydantic-core==2.50.4
+pygments==2.21.0
+rich==15.0.0
+shellingham==1.5.4
+typer==0.29.1
+typing-inspection==0.4.5
+tzdata==2026.6
+
+# --- path-installed wheels (see header 4) ------------------------------------
+torch==2.14.0+cpu
+torch_npu==2.14.0

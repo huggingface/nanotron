@@ -10,6 +10,7 @@ from tqdm import tqdm
 
 from nanotron import distributed as dist
 from nanotron import optim
+from nanotron.npu.opt_in import is_npu_opt_in
 from nanotron.optim.zero import (
     ZeroDistributedOptimizer,
     extract_parallel_ranks_from_shard_path,
@@ -154,6 +155,16 @@ def load_optimizer(
     param_shard_metadata: Tuple[Tuple[int, int], TensorMetadata] = None,  # (pp_rank, tp_rank) -> TensorMetadata
     model: Optional[nn.Module] = None,
 ):
+    # NPU opt-in only (predicate: `nanotron.npu.opt_in.is_npu_opt_in`): capture configured
+    # initial lrs before checkpoint state overwrites param_groups["lr"], then re-inject them
+    # after loading. Non-NPU processes keep the upstream behaviour (no `initial_lr` injection).
+    npu_opt_in = is_npu_opt_in()
+    initial_param_group_lrs = None
+    if npu_opt_in:
+        base_optimizer = optimizer.get_base_optimizer() if hasattr(optimizer, "get_base_optimizer") else optimizer
+        # Capture configured initial lrs before checkpoint state overwrites param_groups["lr"].
+        initial_param_group_lrs = [group.get("initial_lr", group["lr"]) for group in base_optimizer.param_groups]
+
     root_folder = root_folder / "optimizer"
     ckp_optimizer_config_path = root_folder / "optimizer_config.json"
     with open(ckp_optimizer_config_path, "r") as file:
@@ -355,6 +366,10 @@ def load_optimizer(
                     state_dict["state"][param_index][state_name] = sliced_tensor
 
     optimizer.load_state_dict(state_dict, map_location=map_location)
+    if npu_opt_in:
+        base_optimizer = optimizer.get_base_optimizer() if hasattr(optimizer, "get_base_optimizer") else optimizer
+        for group, initial_lr in zip(base_optimizer.param_groups, initial_param_group_lrs):
+            group.setdefault("initial_lr", initial_lr)
 
 
 def load_lr_scheduler(
@@ -367,4 +382,10 @@ def load_lr_scheduler(
 
     state_dict = torch.load(root_folder / lr_scheduler_filename(parallel_context, is_zero))
     lr_scheduler.load_state_dict(state_dict)
-    lr_scheduler._initial_step()  # NOTE: this is required to set the initial learning rate
+    if is_npu_opt_in():
+        # NPU opt-in only: `load_state_dict` restores the scheduler state but not the optimizer lr;
+        # sync without stepping.
+        for param_group, lr in zip(lr_scheduler.optimizer.param_groups, lr_scheduler.get_last_lr()):
+            param_group["lr"] = lr
+    else:
+        lr_scheduler._initial_step()  # NOTE: this is required to set the initial learning rate

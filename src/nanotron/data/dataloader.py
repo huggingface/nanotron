@@ -11,6 +11,7 @@ from nanotron.config import Config
 from nanotron.data.clm_collator import DataCollatorForCLM, DataCollatorForCLMWithPositionIds
 from nanotron.data.samplers import EmptyInfiniteDataset, get_sampler
 from nanotron.logging.timers import nanotron_timer
+from nanotron.npu.opt_in import is_npu_opt_in
 from nanotron.parallel import ParallelContext
 from nanotron.parallel.pipeline_parallel.tensor_pointer import TensorPointer
 from nanotron.random import set_random_seed
@@ -107,6 +108,7 @@ def dummy_infinite_data_generator(
     parallel_context: ParallelContext,
     use_position_ids: bool = False,
     cp_pg: Optional[dist.ProcessGroup] = None,
+    consumed_train_samples: int = 0,
 ):
     """
     Generate dummy data for testing or benchmark purposes.
@@ -120,6 +122,7 @@ def dummy_infinite_data_generator(
         seed: Random seed for reproducibility
         parallel_context: Object containing process groups information
         use_position_ids: Whether to use packed sequences
+        consumed_train_samples: Samples already consumed in this stage (used to skip batches on resume)
 
     Returns:
         Generator function that yields infinite random data batches
@@ -136,6 +139,47 @@ def dummy_infinite_data_generator(
         generator.manual_seed(
             seed * (1 + dist.get_rank(parallel_context.dp_pg)) * (1 + dist.get_rank(parallel_context.pp_pg))
         )
+
+        # NPU opt-in only (predicate: `nanotron.npu.opt_in.is_npu_opt_in`): fast-forward the
+        # RNG stream to the resumed position. `consumed_train_samples` counts samples across DP
+        # ranks; each generator step consumes micro_batch_size per rank. Non-NPU processes
+        # (NANOTRON_DEVICE unset / "cuda" / ...) keep the upstream behaviour: no offset
+        # (steps_to_skip = 0).
+        if is_npu_opt_in():
+            denom = micro_batch_size * parallel_context.dp_pg.size()
+            remainder = consumed_train_samples % denom
+            if remainder:
+                logger.warning(
+                    "nanotron.npu: consumed_train_samples=%d is not divisible by "
+                    "micro_batch_size * dp_size = %d (remainder %d); skipping %d whole steps "
+                    "and dropping the remainder.",
+                    consumed_train_samples,
+                    denom,
+                    remainder,
+                    consumed_train_samples // denom,
+                )
+            steps_to_skip = consumed_train_samples // denom
+        else:
+            steps_to_skip = 0
+        for _ in range(steps_to_skip):
+            if dist.get_rank(parallel_context.pp_pg) == input_pp_rank:
+                torch.randint(
+                    0,
+                    vocab_size,
+                    (micro_batch_size, sequence_length),
+                    dtype=torch.long,
+                    device="cuda",
+                    generator=generator,
+                )
+            if dist.get_rank(parallel_context.pp_pg) == output_pp_rank:
+                torch.randint(
+                    0,
+                    vocab_size,
+                    (micro_batch_size, sequence_length),
+                    dtype=torch.long,
+                    device="cuda",
+                    generator=generator,
+                )
 
         if use_position_ids:
             document_lengths = [[4, 6, sequence_length - 10]] + [[sequence_length]] * (micro_batch_size - 1)

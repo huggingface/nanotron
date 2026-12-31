@@ -104,6 +104,10 @@ The model will be saved in the `checkpoints` directory as specified in the confi
 
 For detailed instructions on training your first model, check out our [Your First Training guide](docs/your-first-training.md). For multi-node training with Slurm, see our [Multi-Node Training guide](docs/multi-node-training.md).
 
+### Ascend NPU support
+
+Nanotron also ships an **opt-in** Ascend NPU backend (`NANOTRON_DEVICE=npu`) for single-card and two-card training plus KV-cache-free text generation on Ascend 910B3 (A2). It is off by default: processes without `NANOTRON_DEVICE=npu` (including CUDA) keep upstream behaviour. See the [Ascend NPU guide](docs/ascend_npu_training.md) for installation, launch commands, the supported model/feature matrix and known limitations.
+
 ### Run generation from your checkpoint
 
 ```shell
