@@ -761,9 +761,13 @@ class Qwen2Model(nn.Module):
         position_ids: Union[torch.Tensor, TensorPointer],  # [batch_size, seq_length] where -1 is padding
     ):
         output = self.token_position_embeddings(input_ids=input_ids, position_ids=position_ids)
-        # Compute cu_seqlens
-        cu_seqlens: Optional[Union[torch.Tensor, Dict[str, torch.Tensor]]] = None
-        if position_ids.numel() > 0:
+        # The embedding stage owns the packed boundaries. Other stages receive
+        # them alongside position_ids through the decoder pipeline blocks.
+        position_ids = output["position_ids"]
+        cu_seqlens: Optional[Union[torch.Tensor, TensorPointer, Dict[str, torch.Tensor]]] = None
+        if isinstance(position_ids, TensorPointer):
+            cu_seqlens = TensorPointer(group_rank=position_ids.group_rank)
+        elif position_ids.numel() > 0:
             start_indices = torch.where(position_ids.view(-1) == 0)[0]
             cu_seqlens = torch.cat(
                 [start_indices, torch.tensor([position_ids.numel()], dtype=torch.int32, device=start_indices.device)]
