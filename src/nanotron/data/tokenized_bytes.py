@@ -272,7 +272,7 @@ class OldTokenizedBytesFolderDataset(Dataset):
             human_format_num_tokens=human_format(self.lens[-1] * (seq_len + 1)),
             shuffle=shuffle,
             seed=seed,
-            num_epochs=num_samples // self.lens[-1] if num_samples and self.lens else 0,
+            num_epochs=num_samples // self.lens[-1] if num_samples and self.lens and self.lens[-1] else 0,
             files_order=[str(f.file_path) for f in self.files],
         )
 
@@ -446,7 +446,7 @@ class TokenizedBytesFolderDataset(DatatroveFolderDataset):
             human_format_num_tokens=human_format(self.lens[-1] * (seq_len + 1)),
             shuffle=shuffle,
             seed=seed,
-            num_epochs=num_samples // self.lens[-1] if num_samples and self.lens else 0,
+            num_epochs=num_samples // self.lens[-1] if num_samples and self.lens and self.lens[-1] else 0,
             files_order=[str(f.file_path) for f in self.files],
         )
 
@@ -545,7 +545,9 @@ def get_tb_datasets(
     if dataset_max_tokens is None:
         dataset_max_tokens = [None] * len(config.dataset_folder)
     train_num_samples = train_steps * global_batch_size
-    last_stages_consumed_samples_per_dataset_folder = {k: v // sequence_length for k, v in last_stages_consumed_tokens_per_dataset_folder.items()}
+    last_stages_consumed_samples_per_dataset_folder = {
+        k: v // sequence_length for k, v in (last_stages_consumed_tokens_per_dataset_folder or {}).items()
+    }
 
     datasets = [
         build_dataset(
@@ -565,21 +567,24 @@ def get_tb_datasets(
         for i, (dataset_folder, max_tokens) in enumerate(zip(config.dataset_folder, dataset_max_tokens))
     ]
 
-    # in case of dataset_read_path check we have enough files locally for the training
+    sizes = [len(dataset) for dataset in datasets]
+    blend_weights = config.dataset_weights if config.dataset_weights is not None else sizes
+    for dataset, size, weight in zip(datasets, sizes, blend_weights):
+        if size == 0 and (weight > 0 or not any(sizes)):
+            raise ValueError(f"No complete samples in dataset {dataset.folder_path}")
+
+    # A partial local copy must contain the requested range.
     if config.dataset_read_path:
-
-        weights = config.dataset_weights    
-        if not weights:
-            weights = [1] * len(datasets)
-
         # Normalize weights
-        weights = np.array(weights, dtype=np.float64)
+        weights = np.array(blend_weights, dtype=np.float64)
         sum_weights = np.sum(weights)
         assert sum_weights > 0.0
         weights /= sum_weights
 
         # check we have enough files locally for the training
         for i, dataset in enumerate(datasets):
+            if weights[i] == 0:
+                continue
             # warmup datasets
             estimate_current_sample = int(consumed_samples * weights[i]) + last_stages_consumed_samples_per_dataset_folder.get(dataset.folder_path, 0)
             _ = dataset[estimate_current_sample]
@@ -619,14 +624,12 @@ def get_tb_datasets(
                     "Could not compile megatron dataset C++ helper functions and therefore cannot import helpers python file."
                 )
         dist.barrier(parallel_context.world_pg)
-        weights = config.dataset_weights
-        if not weights:
-            weights = [1] * len(datasets)
 
         outputs_dataset = BlendableDataset(
             datasets,
-            weights,
+            blend_weights,
             train_num_samples,
+            repeat_datasets=not config.dataset_read_path,
             parallel_context=parallel_context,
             seed=seed,
             consumed_tokens_per_dataset_folder=consumed_tokens_per_dataset_folder,

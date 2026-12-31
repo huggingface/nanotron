@@ -58,14 +58,25 @@ void build_blending_indices(py::array_t<int16_t>& dataset_index,
   // }
 
   // For each sample:
+  // At an exact quota all errors can tie at zero. Never break that
+  // tie in favor of a disabled (or empty) dataset.
+  int64_t first_active = 0;
+  while (first_active < num_datasets && weights_ptr[first_active] == 0.0) {
+    ++first_active;
+  }
+  if (first_active == num_datasets) {
+    throw std::invalid_argument("At least one dataset weight must be positive");
+  }
+
   for(int64_t sample_idx = 0; sample_idx < size; ++sample_idx) {
 
     // Determine where the max error in sampling is happening.
     auto sample_idx_double = std::max(static_cast<double>(sample_idx), 1.0);
-    int64_t max_error_index = 0;
-    double max_error = weights_ptr[0] * sample_idx_double -
-      static_cast<double>(dataset_num_samples_ptr[0]);
-    for (int64_t dataset_idx = 1; dataset_idx < num_datasets; ++dataset_idx) {
+    int64_t max_error_index = first_active;
+    double max_error = weights_ptr[first_active] * sample_idx_double -
+      static_cast<double>(dataset_num_samples_ptr[first_active]);
+    for (int64_t dataset_idx = first_active + 1; dataset_idx < num_datasets; ++dataset_idx) {
+      if (weights_ptr[dataset_idx] == 0.0) continue;
       double error = weights_ptr[dataset_idx] * sample_idx_double -
 	static_cast<double>(dataset_num_samples_ptr[dataset_idx]);
       if (error > max_error) {
