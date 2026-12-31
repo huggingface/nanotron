@@ -53,18 +53,9 @@ class _ShardedCrossEntropy(torch.autograd.Function):
         masked_target = target.clone() - start_index
         masked_target[target_mask] = 0
 
-        # Get predicted-logits = logits[target].
-        # For Simplicity, we convert logits to a 2-D tensor with size
-        # [*, shard-size] and target to a 1-D tensor of size [*].
-        logits_2d = sharded_logits.view(-1, sharded_hidden_size)
-        masked_target_1d = masked_target.view(-1)
-        arange_1d = torch.arange(start=0, end=logits_2d.shape[0], device=logits_2d.device)
-        predicted_logits_1d = logits_2d[arange_1d, masked_target_1d]
-        if predicted_logits_1d.is_contiguous():
-            predicted_logits_1d = predicted_logits_1d.clone()
-        else:
-            predicted_logits_1d = predicted_logits_1d.contiguous()
-        predicted_logits = predicted_logits_1d.view_as(target)
+        # Preserve leading dimensions when batch and sequence axes are transposed.
+        target_index = masked_target.long().unsqueeze(-1)
+        predicted_logits = sharded_logits.gather(-1, target_index).squeeze(-1)
         predicted_logits[target_mask] = 0.0
         # All reduce is needed to get the chunks from other GPUs.
         dist.all_reduce(predicted_logits, op=dist.ReduceOp.SUM, group=group)
@@ -82,24 +73,21 @@ class _ShardedCrossEntropy(torch.autograd.Function):
         exp_logits.div_(sum_exp_logits.unsqueeze(dim=-1))
 
         # Store softmax, target-mask and masked-target for backward pass.
-        ctx.save_for_backward(exp_logits, target_mask, masked_target_1d)
+        ctx.save_for_backward(exp_logits, target_mask, target_index)
 
         return loss.view_as(target)
 
     @staticmethod
     def backward(ctx, grad_output):
         # Retrieve tensors from the forward path.
-        softmax, target_mask, masked_target_1d = ctx.saved_tensors
+        softmax, target_mask, target_index = ctx.saved_tensors
 
         # All the inputs have softmax as their gradient.
         grad_input = softmax
-        # For simplicity, work with the 2D gradient.
-        sharded_hidden_size = softmax.size()[-1]
-        grad_2d = grad_input.view(-1, sharded_hidden_size)
-
-        # Add the gradient from matching classes.
-        arange_1d = torch.arange(start=0, end=grad_2d.size()[0], device=grad_2d.device)
-        grad_2d[arange_1d, masked_target_1d] -= 1.0 - target_mask.view(-1).float()
+        # Subtract one at the target class only on the rank that owns it.
+        selected = grad_input.gather(-1, target_index)
+        selected.sub_((~target_mask).unsqueeze(-1).to(grad_input.dtype))
+        grad_input.scatter_(-1, target_index, selected)
 
         # Finally elementwise multiplication with the output gradients.
         grad_input.mul_(grad_output.unsqueeze(dim=-1))
@@ -133,18 +121,9 @@ class _ShardedCrossEntropyWithZLoss(torch.autograd.Function):
         masked_target = target.clone() - start_index
         masked_target[target_mask] = 0
 
-        # Get predicted-logits = logits[target].
-        # For Simplicity, we convert logits to a 2-D tensor with size
-        # [*, shard-size] and target to a 1-D tensor of size [*].
-        logits_2d = sharded_logits.view(-1, sharded_hidden_size)
-        masked_target_1d = masked_target.view(-1)
-        arange_1d = torch.arange(start=0, end=logits_2d.shape[0], device=logits_2d.device)
-        predicted_logits_1d = logits_2d[arange_1d, masked_target_1d]
-        if predicted_logits_1d.is_contiguous():
-            predicted_logits_1d = predicted_logits_1d.clone()
-        else:
-            predicted_logits_1d = predicted_logits_1d.contiguous()
-        predicted_logits = predicted_logits_1d.view_as(target)
+        # Preserve leading dimensions when batch and sequence axes are transposed.
+        target_index = masked_target.long().unsqueeze(-1)
+        predicted_logits = sharded_logits.gather(-1, target_index).squeeze(-1)
         predicted_logits[target_mask] = 0.0
         # All reduce is needed to get the chunks from other GPUs.
         dist.all_reduce(predicted_logits, op=dist.ReduceOp.SUM, group=group)
@@ -175,7 +154,7 @@ class _ShardedCrossEntropyWithZLoss(torch.autograd.Function):
         exp_logits.div_(sum_exp_logits.unsqueeze(dim=-1))
 
         # Store softmax, target-mask, masked-target and z_loss_coef for backward pass.
-        ctx.save_for_backward(exp_logits, target_mask, masked_target_1d, log_z)
+        ctx.save_for_backward(exp_logits, target_mask, target_index, log_z)
         ctx.z_loss_coef = z_loss_coef
 
         return loss.view_as(target), z_loss.view_as(target)
@@ -183,18 +162,15 @@ class _ShardedCrossEntropyWithZLoss(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output, grad_z_loss=None):
         # Retrieve tensors from the forward path.
-        softmax, target_mask, masked_target_1d, log_z = ctx.saved_tensors
+        softmax, target_mask, target_index, log_z = ctx.saved_tensors
         z_loss_coef = ctx.z_loss_coef
 
         # All the inputs have softmax as their gradient.
         grad_input = softmax.clone()
-        # For simplicity, work with the 2D gradient.
-        sharded_hidden_size = softmax.size()[-1]
-        grad_2d = grad_input.view(-1, sharded_hidden_size)
-
-        # Add the gradient from matching classes.
-        arange_1d = torch.arange(start=0, end=grad_2d.size()[0], device=grad_2d.device)
-        grad_2d[arange_1d, masked_target_1d] -= 1.0 - target_mask.view(-1).float()
+        # Subtract one at the target class only on the rank that owns it.
+        selected = grad_input.gather(-1, target_index)
+        selected.sub_((~target_mask).unsqueeze(-1).to(grad_input.dtype))
+        grad_input.scatter_(-1, target_index, selected)
 
         # If z-loss is applied, we need to add its gradient contribution
         if z_loss_coef > 0.0:
