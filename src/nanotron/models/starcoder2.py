@@ -289,6 +289,11 @@ def get_sliced_parameter(coalesced_tensor: torch.Tensor, slice_object: slice):
         # This allows us to create a leaf tensor, despite sharing the underlying storage
         result = NanotronParameter(tensor=coalesced_tensor[slice_object])
 
+    _register_slice_hook(coalesced_tensor, result, slice_object)
+    return result
+
+
+def _register_slice_hook(coalesced_tensor, result, slice_object):
     # We need sliced tensor to also get the gradient in order to run optimizer on them
     # TODO @thomasw21: It's really had to make sure that our sliced view keeps the same memory space as the original gradient
     def get_grad_view(orig_grad):
@@ -307,7 +312,6 @@ def get_sliced_parameter(coalesced_tensor: torch.Tensor, slice_object: slice):
     # If `coalesced_tensor` requires gradient, then we need to update the `result` grad attribute upon backward step.
     if coalesced_tensor.requires_grad is True:
         coalesced_tensor.register_hook(get_grad_view)
-    return result
 
 
 class _MQAColumnLinearReduceScatterAsyncCommunication(torch.autograd.Function):
@@ -577,6 +581,27 @@ class MQAColumnLinears(nn.Module):
 
         # Init
         self.reset_parameters()
+
+    @torch.no_grad()
+    def _apply(self, fn, *args, **kwargs):
+        # Module._apply converts buffers and parameters independently. Restore
+        # the shared storage used by the fused projection after a conversion.
+        previous = {"weight": self._qkv_weight, "bias": self._qkv_bias}
+        super()._apply(fn, *args, **kwargs)
+        for name, old in previous.items():
+            fused = getattr(self, "_qkv_" + name)
+            if fused is old:
+                continue
+            fused.requires_grad_(old.requires_grad)
+            q, kv = self.q[name], self.kv[name]
+            if fused.requires_grad and q.grad is not None and kv.grad is not None:
+                fused.grad = torch.cat((q.grad, kv.grad))
+            for param, section in ((q, slice(self.q_out_features)), (kv, slice(self.q_out_features, None))):
+                param.data = fused[section]
+                if fused.grad is not None:
+                    param.grad = fused.grad[section]
+                _register_slice_hook(fused, param, section)
+        return self
 
     def reset_parameters(self) -> None:
         """Copied from nn.Linear.reset_parameters"""
