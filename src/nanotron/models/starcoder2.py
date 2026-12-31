@@ -112,6 +112,15 @@ class StarcoderRotaryEmbedding(nn.Module):
         self.sin_cached: Optional[torch.Tensor] = None
         self._initialized_buffer = False
 
+    def _apply(self, fn, *args, **kwargs):
+        super()._apply(fn, *args, **kwargs)
+        # A dtype conversion can round inv_freq, even after converting back to FP32.
+        # Recompute it on the destination device before the next rotation.
+        self._initialized_buffer = False
+        self.cos_cached = self.sin_cached = None
+        self.seq_len_cached = -1
+        return self
+
     def init_rotary_embeddings(self):
         if self._initialized_buffer is True:
             # Buffer if already initialized
@@ -124,15 +133,21 @@ class StarcoderRotaryEmbedding(nn.Module):
         assert self.inv_freq.dtype == torch.float
 
         self.inv_freq = 1.0 / (
-            self.base ** (torch.arange(0, self.head_dim, 2, dtype=torch.float, device="cuda") / self.head_dim)
+            self.base ** (torch.arange(0, self.head_dim, 2, dtype=torch.float, device=self.inv_freq.device) / self.head_dim)
         )
 
         self._initialized_buffer = True
 
     def cos_sin(self, seq_len: int, past_key_values_length: int, device="cpu", dtype=torch.bfloat16) -> torch.Tensor:
+        if self._initialized_buffer is False:
+            self.init_rotary_embeddings()
         total_length = seq_len + past_key_values_length
-        if total_length > self.seq_len_cached:
-            self.seq_len_cached = total_length
+        if (
+            self.cos_cached is None
+            or total_length > self.seq_len_cached
+            or self.cos_cached.dtype != dtype
+            or self.cos_cached.device != torch.device(device)
+        ):
             t = torch.arange(total_length, device=device, dtype=self.inv_freq.dtype)
             freqs = torch.einsum("i,j->ij", t, self.inv_freq)
             emb = torch.cat((freqs, freqs), dim=-1)  # [seq_len, head_dim]
@@ -145,6 +160,7 @@ class StarcoderRotaryEmbedding(nn.Module):
 
             self.cos_cached = self.cos_cached.type(dtype)
             self.sin_cached = self.sin_cached.type(dtype)
+            self.seq_len_cached = total_length
 
         return (
             self.cos_cached[:, past_key_values_length : seq_len + past_key_values_length],
@@ -163,8 +179,6 @@ class StarcoderRotaryEmbedding(nn.Module):
             key: [batch_size, seq_len, num_heads, head_dim]
         """
         # TODO @nouamane: support position_ids
-        if self._initialized_buffer is False:
-            self.init_rotary_embeddings()
         seq_len = query.shape[1]
         cos, sin = self.cos_sin(
             seq_len, past_key_values_length, query.device, query.dtype
