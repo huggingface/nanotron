@@ -485,9 +485,10 @@ class Config:
         if self.optimizer is not None and self.optimizer.learning_rate_scheduler.lr_decay_steps is None:
             scheduler = self.optimizer.learning_rate_scheduler
             start = scheduler.lr_decay_starting_step
-            if start is None:
+            # Preserve the previous duration when decay never starts during this run.
+            if start is None or start >= self.tokens.train_steps:
                 start = scheduler.lr_warmup_steps
-            scheduler.lr_decay_steps = max(0, self.tokens.train_steps - start)
+            scheduler.lr_decay_steps = self.tokens.train_steps - start
 
         if self.data_stages is not None:
             self.data_stages = sorted(self.data_stages, key=lambda stage: stage.start_training_step)

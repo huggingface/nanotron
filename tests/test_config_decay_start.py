@@ -8,7 +8,10 @@ from nanotron.helpers import lr_scheduler_builder
 
 
 @pytest.mark.parametrize("style", ["linear", "cosine", "1-sqrt"])
-@pytest.mark.parametrize("start,duration,expected", [(None, None, 90), (10, None, 90), (60, None, 40), (60, 20, 20)])
+@pytest.mark.parametrize(
+    "start,duration,expected",
+    [(None, None, 90), (10, None, 90), (60, None, 40), (60, 20, 20), (100, None, 90), (110, None, 90)],
+)
 def test_config_decay_duration(style, start, duration, expected, monkeypatch):
     monkeypatch.setattr("nanotron.helpers.log_rank", lambda *args, **kwargs: None)
     args = LRSchedulerArgs(
@@ -35,7 +38,10 @@ def test_config_decay_duration(style, start, duration, expected, monkeypatch):
         scheduler.step()
         rates.append(scheduler.get_last_lr()[0])
     begin = args.lr_warmup_steps if start is None else start
+    assert args.lr_decay_steps == expected
+    if begin >= config.tokens.train_steps:
+        assert rates[-1] == pytest.approx(args.learning_rate)
+        return
     assert rates[begin] == pytest.approx(args.learning_rate)
     assert rates[begin + expected - 1] > args.min_decay_lr
     assert rates[begin + expected] == pytest.approx(args.min_decay_lr)
-    assert args.lr_decay_steps == expected
