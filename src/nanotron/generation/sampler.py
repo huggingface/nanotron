@@ -59,7 +59,7 @@ class TopPSampler(Sampler):
             device=sharded_logits.device,
         )  # [pg_size * sharded_batch_size, vocab_per_shard]
 
-        local_sharded_logits_in = list(torch.split(sharded_logits, in_split, dim=0))
+        local_sharded_logits_in = list(torch.split(sharded_logits.contiguous(), in_split, dim=0))
         local_sharded_logits_out = list(torch.split(sharded_logits_out, out_split, dim=0))
 
         dist.all_to_all(local_sharded_logits_out, local_sharded_logits_in, group=self.pg)
@@ -268,7 +268,7 @@ class BasicSampler(Sampler):
             device=sharded_logits.device,
         )  # [pg_size * sharded_batch_size, vocab_per_shard]
 
-        local_sharded_logits_in = list(torch.split(sharded_logits, in_split, dim=0))
+        local_sharded_logits_in = list(torch.split(sharded_logits.contiguous(), in_split, dim=0))
         local_sharded_logits_out = list(torch.split(sharded_logits_out, out_split, dim=0))
 
         dist.all_to_all(local_sharded_logits_out, local_sharded_logits_in, group=self.pg)
