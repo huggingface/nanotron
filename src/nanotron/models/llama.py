@@ -976,7 +976,9 @@ class LlamaModel(nn.Module):
 @torch.jit.script
 def masked_mean(loss, label_mask, dtype):
     # type: (Tensor, Tensor, torch.dtype) -> Tensor
-    return (loss * label_mask).sum(dtype=dtype) / label_mask.sum()
+    # A context-parallel slice can contain only masked document boundaries.
+    weight = label_mask.sum()
+    return (loss * label_mask).sum(dtype=dtype) / weight.masked_fill(weight == 0, 1)
 
 
 class Loss(nn.Module):
