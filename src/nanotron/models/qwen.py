@@ -672,7 +672,7 @@ class Embedding(nn.Module):
         self.pg = tp_pg
 
     def forward(self, input_ids: torch.Tensor, position_ids: torch.Tensor):  # [batch_size, seq_length]
-        input_ids = input_ids.view(-1)  # [batch_size*seq_length]
+        input_ids = input_ids.reshape(-1)  # [batch_size*seq_length]
         input_embeds = self.token_embedding(input_ids)  # [batch_size*seq_length, hidden_size]
         return {"input_embeds": input_embeds, "position_ids": position_ids}
 
@@ -760,6 +760,9 @@ class Qwen2Model(nn.Module):
         input_ids: Union[torch.Tensor, TensorPointer],  # [batch_size, seq_length]
         position_ids: Union[torch.Tensor, TensorPointer],  # [batch_size, seq_length] where -1 is padding
     ):
+        # Expanded or sliced positions are flattened for both document boundaries and attention.
+        if isinstance(position_ids, torch.Tensor):
+            position_ids = position_ids.contiguous()
         output = self.token_position_embeddings(input_ids=input_ids, position_ids=position_ids)
         # Compute cu_seqlens
         cu_seqlens: Optional[Union[torch.Tensor, Dict[str, torch.Tensor]]] = None
