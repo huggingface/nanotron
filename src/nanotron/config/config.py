@@ -358,8 +358,8 @@ class LRSchedulerArgs:
     lr_warmup_style: linear or constant
     lr_decay_style: linear, cosine or 1-sqrt
     min_decay_lr: minimum learning rate after decay
-    lr_decay_steps: optional number of steps to decay the learning rate otherwise will default to train_steps - lr_warmup_steps
-    lr_decay_starting_step: optional number of steps to decay the learning rate otherwise will default to lr_warmup_steps
+    lr_decay_steps: duration of decay, defaulting to the remaining steps after decay starts
+    lr_decay_starting_step: step at which decay starts, defaulting to lr_warmup_steps
     """
 
     learning_rate: float
@@ -483,9 +483,11 @@ class Config:
             ), f"Profiling steps ({total_profiling_steps}) must be less than or equal to train steps ({self.tokens.train_steps})"
 
         if self.optimizer is not None and self.optimizer.learning_rate_scheduler.lr_decay_steps is None:
-            self.optimizer.learning_rate_scheduler.lr_decay_steps = (
-                self.tokens.train_steps - self.optimizer.learning_rate_scheduler.lr_warmup_steps
-            )
+            scheduler = self.optimizer.learning_rate_scheduler
+            start = scheduler.lr_decay_starting_step
+            if start is None:
+                start = scheduler.lr_warmup_steps
+            scheduler.lr_decay_steps = max(0, self.tokens.train_steps - start)
 
         if self.data_stages is not None:
             self.data_stages = sorted(self.data_stages, key=lambda stage: stage.start_training_step)
