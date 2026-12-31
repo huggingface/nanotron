@@ -95,9 +95,9 @@ class RotaryEmbedding(nn.Module):
         position_ids: Optional[torch.LongTensor],  # [batch_size, seq_length]
     ):
         batch_size, seq_length, num_heads, inner_dim = x.shape
-        while (
-            position_ids is not None and position_ids[-1, -1] >= self.end
-        ) or seq_length >= self.end:  # TODO @nouamane: check if this causes cpu-gpu sync
+        # During batched decoding the longest prompt can be in any row.
+        max_position = position_ids.max().item() if position_ids is not None else -1
+        while max_position >= self.end or seq_length >= self.end:
             self.end *= 2
             self._initialized_buffer = False
         if self._initialized_buffer is False:
@@ -115,7 +115,7 @@ class RotaryEmbedding(nn.Module):
             freqs_cis = self.freqs_cis[None, :seq_length, None, :]
         else:
             # TODO(kunhao): Should None follow the num_heads dimension?
-            if position_ids[-1, -1] < 0 or position_ids[-1, -1] >= self.end:  # Quick test hopefully
+            if position_ids[-1, -1] < 0:
                 raise ValueError(f"Position ids must be in the range [0, {self.end}), but got {position_ids}")
             freqs_cis = self.freqs_cis[position_ids][:, :, None, :]
         complex_freqs = torch.view_as_complex(freqs_cis)
