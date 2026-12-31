@@ -360,7 +360,7 @@ class _MQAColumnLinearReduceScatterAsyncCommunication(torch.autograd.Function):
                 *last_dims,
                 device=x.device,
                 dtype=x.dtype,
-                requires_grad=x.requires_grad,
+                requires_grad=False,
             )
 
             # `tensor` can sometimes not be contiguous
@@ -392,7 +392,7 @@ class _MQAColumnLinearReduceScatterAsyncCommunication(torch.autograd.Function):
                 *last_dims,
                 device=x.device,
                 dtype=x.dtype,
-                requires_grad=x.requires_grad,
+                requires_grad=False,
             )
 
             gather_kv_out_handle = dist.all_gather_into_tensor(gathered_kv_out, kv_out, group=tp_pg, async_op=True)
@@ -489,7 +489,7 @@ class _MQAColumnLinearReduceScatterAsyncCommunication(torch.autograd.Function):
                 grad_q_bias = flat_grad_qkv[:, :split_q_and_kv_id].sum(dim=0)
         else:
             grad_q_bias = None
-            if use_kv_bias is False:
+            if use_kv_bias is True:
                 grad_kv_bias = flat_grad_qkv[:, split_q_and_kv_id:].sum(dim=0)
             else:
                 grad_kv_bias = None
@@ -594,7 +594,7 @@ class MQAColumnLinears(nn.Module):
             assert self._qkv_weight.requires_grad is False
             assert self._qkv_bias is None or self._qkv_bias.requires_grad is False
             return _MQAColumnLinearReduceScatterAsyncCommunication.apply(
-                x, self.q.weight, self.q.bias, self.kv.weight, self.kv.bias, self._qkv_weight, self.pg
+                x, self.q.weight, self.q.get("bias"), self.kv.weight, self.kv.get("bias"), self._qkv_weight, self.pg
             )
         qkv = column_linear(
             input=x,
