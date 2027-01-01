@@ -3,7 +3,7 @@ from typing import Dict, List, Optional, Tuple, Union
 import torch
 from flash_attn.modules.mha import flash_attn_varlen_kvpacked_func
 from torch import nn
-from torch.utils.checkpoint import CheckpointFunction
+from torch.utils.checkpoint import CheckpointFunction, checkpoint
 
 from nanotron import distributed as dist
 from nanotron import logging
@@ -637,7 +637,10 @@ class Qwen2DecoderLayer(nn.Module):
         position_ids: torch.Tensor,
         cu_seqlens: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return CheckpointFunction.apply(self._core_forward, True, hidden_states, position_ids, cu_seqlens)
+        # Reentrant checkpointing drops parameter gradients when the embedding output is frozen.
+        return checkpoint(
+            self._core_forward, hidden_states, position_ids, cu_seqlens, use_reentrant=hidden_states.requires_grad
+        )
 
     def forward(
         self,
